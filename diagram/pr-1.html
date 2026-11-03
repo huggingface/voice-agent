@@ -185,7 +185,7 @@ svg .callout {fill:#fff;stroke:#000;stroke-width:.25}
     <text class="lbl-s" x="151" y="25" text-anchor="middle">CLAUDE - AGENT SDK</text>
     <text class="lbl-s" x="151" y="30" text-anchor="middle">CODEX - APP-SERVER</text>
     <text class="lbl-s" x="151" y="35" text-anchor="middle">OPENCODE - HTTP / SSE</text>
-    <text class="lbl-s" x="151" y="40" text-anchor="middle">OWNED LOCAL PROCESSES</text>
+    <text class="lbl-s" x="151" y="40" text-anchor="middle">CLAUDE: SCOPED EDIT HOOK</text>
     <circle class="callout" cx="123" cy="13" r="2.1"/><text class="lbl-s" x="123" y="13.7" text-anchor="middle">2</text>
     <polyline class="signal" points="151,44 151,49 113,49"/>
     <text class="lbl-s" x="127" y="47">VISIBLE EVENTS</text>
@@ -232,10 +232,10 @@ svg .callout {fill:#fff;stroke:#000;stroke-width:.25}
     <table><thead><tr><th>Item</th><th>Behavior</th></tr></thead><tbody>
       <tr><td>Agent names</td><td>claude / codex / opencode</td></tr>
       <tr><td>Follow-up delivery</td><td>Queued for the next turn</td></tr>
-      <tr><td>Recent visible actions</td><td>Up to 8 in get_status</td></tr>
+      <tr><td>Workspace edits</td><td>Write / Edit inside job folder</td></tr>
       <tr><td>Host events</td><td>5 event types</td></tr>
       <tr><td>Native interrupt wait</td><td>3 s before cleanup</td></tr>
-      <tr><td>Offline smoke checks</td><td>3 passing; no model prompts</td></tr>
+      <tr><td>Offline smoke checks</td><td>4 passing; no model prompts</td></tr>
     </tbody></table>
   </div><div>
     <div class="notice"><span class="tag">NOTE</span><p>job_done reports a completed agent turn.
@@ -250,7 +250,7 @@ svg .callout {fill:#fff;stroke:#000;stroke-width:.25}
   </div></div>
   <footer class="foot"><div class="rule"></div>
     <div class="sub">DIFF: JOBS/MANAGER.PY - JOBS/BACKENDS.PY - TEST_JOBS.PY - DOCS/JOBS.MD</div>
-    <div class="line">PR #1 - cx/session-control - opened 3 Nov 2026 - last commit 3 Nov 2026 - 2 commits, +836 / -0</div>
+    <div class="line">PR #1 - cx/session-control - opened 3 Nov 2026 - last commit 3 Nov 2026 - 3 commits, +897 / -0</div>
   </footer>
 
 </div>
