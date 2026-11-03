@@ -163,6 +163,7 @@
   let start = null, last = null, vx = 0, offset = { x: 0, y: 0 }, moveQueued = null
   svg.addEventListener('pointerdown', async e => {
     svg.setPointerCapture(e.pointerId); svg.classList.add('dragging'); dragging = true
+    if (api() && api().focus_window) api().focus_window()  // so typing reaches the page after a click
     start = { sx: e.screenX, sy: e.screenY, win: null, off: { ...offset } }
     if (api()) start.win = await api().window_position()
     last = { x: e.screenX, t: performance.now() }; vx = 0
