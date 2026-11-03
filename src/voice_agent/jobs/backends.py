@@ -1,0 +1,388 @@
+"""Native local interfaces. Imports and inference are deferred until job start."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import signal
+import uuid
+from pathlib import Path
+
+
+def workspace_edit_hook(cwd: str):
+    """Approve ordinary edit tools only when their resolved target is in cwd.
+
+    A hook preserves native deny/ask rules. Broad acceptEdits mode would also
+    approve some shell filesystem operations before can_use_tool is called.
+    """
+    workspace = Path(cwd).resolve()
+
+    async def approve(input_data, tool_use_id, context):
+        if input_data.get("tool_name") not in {"Write", "Edit"}:
+            return {}
+        inputs = input_data.get("tool_input", {})
+        value = inputs.get("file_path")
+        if not isinstance(value, str) or not value or not Path(value).is_absolute():
+            return {}  # Ambiguous relative paths retain the ordinary prompt.
+        try:
+            target = Path(value).resolve()
+            if target == workspace or not target.is_relative_to(workspace):
+                return {}
+        except (OSError, RuntimeError, ValueError):
+            return {}
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "allow",
+            "updatedInput": {**inputs, "file_path": str(target)},
+        }}
+
+    return approve
+
+
+class Process:
+    """Own only subprocesses created here; never use saved PIDs on restart."""
+
+    def __init__(self):
+        self.process = None
+        self.stderr = ""
+        self._stderr_task = None
+
+    async def start(self, *args: str, cwd: str) -> None:
+        options = {"start_new_session": True} if os.name == "posix" else {}
+        self.process = await asyncio.create_subprocess_exec(
+            *args, cwd=cwd, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            limit=1024 * 1024, **options,
+        )
+
+        async def drain():
+            while chunk := await self.process.stderr.read(4096):
+                self.stderr = (self.stderr + chunk.decode(errors="replace"))[-4000:]
+
+        self._stderr_task = asyncio.create_task(drain())
+
+    async def send(self, message: dict) -> None:
+        if not self.process or self.process.returncode is not None:
+            raise RuntimeError("Agent process is not running")
+        self.process.stdin.write((json.dumps(message) + "\n").encode())
+        await self.process.stdin.drain()
+
+    async def read(self) -> dict:
+        line = await self.process.stdout.readline()
+        if not line:
+            code = await self.process.wait()
+            raise RuntimeError(f"Agent control connection closed (exit {code})")
+        return json.loads(line)
+
+    async def close(self) -> None:
+        proc = self.process
+        if proc is not None:
+            if proc.returncode is None:
+                try:
+                    if os.name == "posix":
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    else:
+                        proc.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3)
+                except asyncio.TimeoutError:
+                    try:
+                        if os.name == "posix":
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        else:
+                            proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    await proc.wait()
+            self.process = None
+        if self._stderr_task:
+            self._stderr_task.cancel()
+            await asyncio.gather(self._stderr_task, return_exceptions=True)
+
+
+class CodexBackend:
+    def __init__(self):
+        self.io = Process()
+        self.thread = None
+        self.turn = None
+        self._id = 0
+        self._requests = {}
+
+    async def _call(self, method, params):
+        self._id += 1
+        request_id = self._id
+        await self.io.send({"id": request_id, "method": method, "params": params})
+        while True:
+            item = await self.io.read()
+            if item.get("id") == request_id and "method" not in item:
+                if "error" in item:
+                    raise RuntimeError(item["error"].get("message", "Codex request failed"))
+                return item.get("result", {})
+            # Requests before a turn (e.g. hooks during initialization) cannot
+            # be left unanswered; return an explicit unsupported response.
+            if "id" in item and "method" in item:
+                await self.io.send({"id": item["id"], "error": {
+                    "code": -32601, "message": "Request unavailable during initialization"}})
+
+    async def run(self, prompt, cwd, session_id, emit):
+        if not self.io.process:
+            await self.io.start("codex", "app-server", cwd=cwd)
+            await asyncio.wait_for(self._call("initialize", {"clientInfo": {
+                "name": "hf_voice_agent", "version": "0.1.0"}}), 30)
+            await self.io.send({"method": "initialized", "params": {}})
+            method = "thread/resume" if session_id else "thread/start"
+            params = {"threadId": session_id} if session_id else {"cwd": cwd}
+            data = await self._call(method, params)
+            self.thread = data["thread"]["id"]
+        await emit("job_progress", "Codex session connected", session_id=self.thread)
+        self._id += 1
+        # Read notifications immediately: a short turn may complete before its
+        # start RPC acknowledgement is observed.
+        await self.io.send({"id": self._id, "method": "turn/start", "params": {
+            "threadId": self.thread, "input": [{"type": "text", "text": prompt}]}})
+        final = ""
+        while True:
+            item = await self.io.read()
+            method, params = item.get("method", ""), item.get("params", {})
+            if "error" in item and "method" not in item:
+                raise RuntimeError(item["error"].get("message", "Codex request failed"))
+            if "id" in item and method:
+                self._requests[str(item["id"])] = item["id"]
+                await emit("job_waiting", params.get("reason") or "Codex needs your input",
+                           request={"id": str(item["id"]), "method": method, "params": params})
+            elif method == "turn/started":
+                self.turn = params["turn"]["id"]
+            elif method == "item/completed":
+                value = params.get("item", {})
+                if value.get("type") == "agentMessage":
+                    final = value.get("text", "")
+                    await emit("job_progress", final)
+                elif value.get("type") in {"commandExecution", "fileChange", "mcpToolCall"}:
+                    await emit("job_progress", value.get("command") or value.get("type"))
+            elif method == "turn/completed":
+                turn = params["turn"]
+                self.turn = None
+                self._requests.clear()
+                status = turn.get("status")
+                return {"session_id": self.thread,
+                        "state": "completed" if status == "completed" else "failed",
+                        "message": final or (turn.get("error") or {}).get("message")
+                        or f"Codex turn {status}"}
+
+    async def respond(self, request_id, response):
+        if request_id not in self._requests:
+            raise ValueError("Unknown Codex request")
+        await self.io.send({"id": self._requests[request_id], "result": response})
+        del self._requests[request_id]
+
+    async def interrupt(self):
+        if self.thread and self.turn:
+            self._id += 1
+            await self.io.send({"id": self._id, "method": "turn/interrupt",
+                                "params": {"threadId": self.thread, "turnId": self.turn}})
+
+    async def close(self):
+        await self.io.close()
+        self.thread = self.turn = None
+        self._requests.clear()
+
+
+class ClaudeBackend:
+    def __init__(self):
+        self.client = None
+        self.session_id = None
+        self._requests = {}
+
+    async def run(self, prompt, cwd, session_id, emit):
+        try:
+            import claude_agent_sdk as sdk
+        except ImportError:
+            raise RuntimeError("Install claude-agent-sdk to run Claude Code") from None
+        if self.client is None:
+            async def can_use_tool(name, inputs, context):
+                request_id = uuid.uuid4().hex
+                future = asyncio.get_running_loop().create_future()
+                self._requests[request_id] = future
+                await emit("job_waiting", getattr(context, "title", None) or f"Allow {name}?",
+                           request={"id": request_id, "method": "permission",
+                                    "tool": name, "input": inputs})
+                try:
+                    answer = await future
+                    if answer.get("decision") == "allow":
+                        return sdk.PermissionResultAllow(updated_input=inputs)
+                    return sdk.PermissionResultDeny(message="Denied by the user")
+                finally:
+                    self._requests.pop(request_id, None)
+
+            options = {"cwd": cwd, "permission_mode": "default", "can_use_tool": can_use_tool,
+                       "hooks": {"PreToolUse": [sdk.HookMatcher(
+                           matcher="Write|Edit", hooks=[workspace_edit_hook(cwd)])]}}
+            if session_id:
+                options["resume"] = session_id
+            self.client = sdk.ClaudeSDKClient(options=sdk.ClaudeAgentOptions(**options))
+            await self.client.connect()
+        await self.client.query(prompt)
+        final = ""
+        async for message in self.client.receive_response():
+            if isinstance(message, sdk.SystemMessage) and message.subtype == "init":
+                self.session_id = message.data.get("session_id")
+                await emit("job_progress", "Claude Code session connected", session_id=self.session_id)
+            elif isinstance(message, sdk.AssistantMessage):
+                for block in message.content:
+                    if isinstance(block, sdk.TextBlock):
+                        final = block.text
+                        await emit("job_progress", block.text)
+                    elif isinstance(block, sdk.ToolUseBlock):
+                        await emit("job_progress", f"Using {block.name}")
+            elif isinstance(message, sdk.ResultMessage):
+                self.session_id = message.session_id
+                return {"session_id": self.session_id,
+                        "state": "failed" if message.is_error else "completed",
+                        "message": message.result or final or message.subtype}
+        raise RuntimeError("Claude Code disconnected without a result")
+
+    async def respond(self, request_id, response):
+        future = self._requests.get(request_id)
+        if future is None or future.done():
+            raise ValueError("Unknown Claude request")
+        if response.get("decision") not in {"allow", "deny"}:
+            raise ValueError("Claude permission decision must be allow or deny")
+        future.set_result(response)
+
+    async def interrupt(self):
+        if self.client:
+            await self.client.interrupt()
+
+    async def close(self):
+        for future in list(self._requests.values()):
+            future.cancel()
+        self._requests.clear()
+        if self.client:
+            client, self.client = self.client, None
+            await client.disconnect()
+
+
+class OpenCodeBackend:
+    def __init__(self):
+        self.io = Process()
+        self.http = None
+        self.session_id = None
+        self._requests = {}
+
+    async def _request(self, method, path, **kwargs):
+        response = await self.http.request(method, path, **kwargs)
+        response.raise_for_status()
+        return response.json() if response.content else None
+
+    async def _connect(self, cwd, session_id):
+        try:
+            import httpx
+        except ImportError:
+            raise RuntimeError("Install httpx to run OpenCode") from None
+        await self.io.start("opencode", "serve", "--hostname", "127.0.0.1", "--port", "0", cwd=cwd)
+        async with asyncio.timeout(30):
+            while True:
+                line = await self.io.process.stdout.readline()
+                if not line:
+                    raise RuntimeError("OpenCode server exited during startup")
+                match = re.search(rb"http://127\.0\.0\.1:(\d+)", line)
+                if match:
+                    break
+        password = os.environ.get("OPENCODE_SERVER_PASSWORD")
+        auth = (os.environ.get("OPENCODE_SERVER_USERNAME", "opencode"), password) if password else None
+        self.http = httpx.AsyncClient(base_url=f"http://127.0.0.1:{match[1].decode()}",
+                                      auth=auth, timeout=30)
+        # Keep draining logs after the startup address; an unattended stdout
+        # pipe must never block the coding server.
+        self._stdout_task = asyncio.create_task(self._drain_stdout())
+        data = await self._request("GET", f"/session/{session_id}") if session_id else await self._request("POST", "/session", json={})
+        self.session_id = data["id"]
+
+    async def _drain_stdout(self):
+        while await self.io.process.stdout.read(4096):
+            pass
+
+    async def run(self, prompt, cwd, session_id, emit):
+        if self.http is None:
+            await self._connect(cwd, session_id)
+        await emit("job_progress", "OpenCode session connected", session_id=self.session_id)
+        # Subscribe before prompting, so even a fast completion is observed.
+        final = ""
+        failure = None
+        started = False
+        async with self.http.stream("GET", "/event", timeout=None) as stream:
+            stream.raise_for_status()
+            await self._request("POST", f"/session/{self.session_id}/prompt_async",
+                                json={"parts": [{"type": "text", "text": prompt}]})
+            async for line in stream.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                event = json.loads(line[5:].strip())
+                kind = event.get("type")
+                props = event.get("properties", event.get("data", {}))
+                sid = props.get("sessionID") or props.get("part", {}).get("sessionID") or props.get("info", {}).get("sessionID")
+                if sid != self.session_id:
+                    continue
+                if kind == "session.status":
+                    status = props.get("status", {}).get("type")
+                    if status in {"busy", "retry"}:
+                        started = True
+                    elif status == "idle" and started:
+                        return {"session_id": self.session_id,
+                                "state": "failed" if failure else "completed",
+                                "message": failure or final or "OpenCode turn finished"}
+                elif kind == "session.error":
+                    failure = json.dumps(props.get("error", {}))
+                    return {"session_id": self.session_id, "state": "failed", "message": failure}
+                elif kind == "message.part.updated":
+                    part = props.get("part", {})
+                    if part.get("type") == "text":
+                        # Ignore user prompt echoes in the public progress log.
+                        if part.get("text") != prompt:
+                            final = part.get("text", "")
+                            await emit("job_progress", final)
+                    elif part.get("type") == "tool":
+                        await emit("job_progress", f"Using {part.get('tool', 'tool')}")
+                elif kind in {"permission.asked", "permission.updated", "question.asked"}:
+                    request_id = props.get("id")
+                    if request_id:
+                        method = "question" if kind == "question.asked" else "permission"
+                        self._requests[request_id] = method
+                        message = "OpenCode has a question" if method == "question" else f"Allow {props.get('permission', 'OpenCode tool')}?"
+                        await emit("job_waiting", message,
+                                   request={"id": request_id, "method": method, "params": props})
+        raise RuntimeError("OpenCode event stream disconnected without a result")
+
+    async def respond(self, request_id, response):
+        if request_id not in self._requests:
+            raise ValueError("Unknown OpenCode request")
+        if self._requests[request_id] == "question":
+            await self._request("POST", f"/question/{request_id}/reply", json=response)
+        else:
+            # Accept the host's common spelling, but use the current native API.
+            reply = response.get("reply", response.get("response"))
+            if reply not in {"once", "always", "reject"}:
+                raise ValueError("OpenCode reply must be once, always or reject")
+            await self._request("POST", f"/permission/{request_id}/reply", json={"reply": reply})
+        del self._requests[request_id]
+
+    async def interrupt(self):
+        if self.http and self.session_id:
+            await self._request("POST", f"/session/{self.session_id}/abort")
+
+    async def close(self):
+        task = getattr(self, "_stdout_task", None)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if self.http:
+            await self.http.aclose()
+            self.http = None
+        await self.io.close()
+        self._requests.clear()
+
+
+BACKENDS = {"claude": ClaudeBackend, "codex": CodexBackend, "opencode": OpenCodeBackend}
