@@ -31,6 +31,7 @@ you cannot answer permission requests yourself.
 Ask before stopping a job."""
 
 AGENTS = ["claude", "codex", "opencode"]
+HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
 
 
 class App:
@@ -213,7 +214,7 @@ def bottom_right(webview, w: int, h: int, margin: int = 16, dock: int = 72) -> t
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Local voice agent for coding agents.")
-    p.add_argument("--url", default=os.environ.get("HF_VOICE_URL"),
+    p.add_argument("--url", default=os.environ.get("HF_VOICE_URL", HOSTED_HF_VOICE),
                    help="hosted HF-voice load balancer (https://…) or a direct ws(s)://…/v1/realtime URL; or $HF_VOICE_URL")
     p.add_argument("--rate", type=int, default=24000, help="PCM16 sample rate (the Realtime default is 24 kHz)")
     p.add_argument("--port", type=int, default=8770, help="local port for the face page")
@@ -221,8 +222,6 @@ def main() -> None:
     p.add_argument("--size", type=float, default=1.0, help="scale of the mascot and its window, e.g. 0.7 or 1.5")
     p.add_argument("--no-echo-cancellation", action="store_true", help="turn off echo cancellation (use headphones)")
     a = p.parse_args()
-    if not a.url:
-        p.error("set --url or $HF_VOICE_URL")
     if not 0.3 <= a.size <= 4:
         p.error("--size must be between 0.3 and 4")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")

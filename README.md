@@ -4,24 +4,32 @@ A local voice agent that starts and looks after coding agents (Claude Code, Code
 You talk to a small pixel mascot on your desktop. It starts a coding job, answers "how is it going?"
 while the job runs, passes on follow-ups, and tells you when the job is done, with a link in its bubble.
 
-Status: work in progress. Design notes: one voice conversation stays open, coding jobs run in the background,
-and a finished job wakes the conversation.
+One voice conversation stays open; coding jobs run in the background, and a finished job wakes the conversation.
 
 ## Run
 
+You need [uv](https://docs.astral.sh/uv/), a Hugging Face login, and Claude Code installed and signed in.
+
 ```sh
-uv sync
-export HF_TOKEN=hf_...                     # or run `hf auth login` once; the load balancer checks it
-export HF_VOICE_URL=https://<hosted HF-voice load balancer>   # ask in #voice-agent
+git clone https://github.com/huggingface/voice-agent && cd voice-agent
+uvx hf auth login        # once
 uv run voice-agent
 ```
 
-The app asks the load balancer for a session (`POST /session`, waiting in its queue if it's full) and
-connects to the compute URL it returns. A `ws://…/v1/realtime` URL (e.g. a local `speech-to-speech serve`)
-is dialled directly. The window opens in the bottom right of the main screen; drag it anywhere. `--size 1.5` (or `0.7`) scales the
-mascot and its window. `--no-window` opens the face in your browser instead of the floating window.
-Audio is PCM16 mono at 24 kHz (`--rate`). Echo cancellation (speech-to-speech's, vendored in `vendor/`) is on by default, so
-speakers work without the agent hearing itself; `--no-echo-cancellation` turns it off.
+The HF mascot appears in the bottom right. Say *"Claude Code, make me a personal website"*, ask
+*"how is it going?"* while it works, and click **Allow** / **Deny** if it asks for permission.
+It tells you when the job is done. On macOS, allow microphone access for your terminal the first time.
+
+Options: `--size 1.5` (or `0.7`) scales the mascot; `--no-window` shows it in your browser instead;
+`--no-echo-cancellation` if you use headphones; `--url` (or `$HF_VOICE_URL`) picks another endpoint.
+
+<details><summary>How it connects</summary>
+
+The app asks the hosted HF-voice load balancer for a session (`POST /session`, waiting in its queue if it's
+full) and connects to the compute URL it returns. A `ws://…/v1/realtime` URL (e.g. a local
+`speech-to-speech serve`) is dialled directly. Audio is PCM16 mono at 24 kHz. Echo cancellation is
+speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/voice-agent/workspaces/`.
+</details>
 
 ## Layout
 
