@@ -46,8 +46,6 @@
   .ctx .row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ctx .x { cursor: pointer; margin-left: 6px; }
   .fly { position: fixed; pointer-events: none; z-index: 5; line-height: 0; filter: drop-shadow(2px 2px 0 rgba(0,0,0,.25)); }
-  .file { display: block; margin-top: 6px; padding: 3px 6px; border: 2px dashed #000; font-size: 10px; max-width: 210px;
-          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
@@ -238,40 +236,40 @@
       hideTimer = setTimeout(() => { if (agentBub) { agentBub.remove(); agentBub = null } }, 8000)
   }
 
-  // the user's bubble: typing, pasting and dropped files. Esc always closes it.
-  let youBub = null, files = []
+  // the user's bubble: typing and pasting instead of speaking. Esc always closes it.
+  let youBub = null
   function openYou(initial = '') {
     if (sentBub) { sentBub.remove(); sentBub = null }
     if (!youBub) {
       youBub = makeBubble('you', 'YOU', true)
-      youBub.querySelector('.body').innerHTML = '<input placeholder="type, paste or drop a file"><div class="files"></div>'
+      youBub.querySelector('.body').innerHTML = '<input placeholder="type or paste, enter to send">'
       stack.append(youBub); keyBtn.setAttribute('aria-expanded', 'true')
       const inp = youBub.querySelector('input')
       inp.addEventListener('keydown', e => {
         e.stopPropagation()
         if (e.key === 'Escape') closeYou()
-        if (e.key === 'Enter' && (inp.value.trim() || files.length)) sendYou(inp.value.trim())
+        if (e.key === 'Enter' && inp.value.trim()) sendYou(inp.value.trim())
       })
     }
     const inp = youBub.querySelector('input')
     if (initial) inp.value += initial
-    renderFiles(); inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length)
+    inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length)
   }
-  function renderFiles() {
-    if (!youBub) return
-    youBub.querySelector('.files').innerHTML = files.map(p => `<span class="file" title="${esc(p)}">▤ ${esc(p.split('/').pop())}</span>`).join('')
-  }
-  function closeYou() { if (youBub) youBub.remove(); youBub = null; files = []; keyBtn.setAttribute('aria-expanded', 'false') }
+  function closeYou() { if (youBub) youBub.remove(); youBub = null; keyBtn.setAttribute('aria-expanded', 'false') }
   let sentBub = null, lastDropRect = null  // the last thing you sent stays until the agent answers (or 6 s)
   function sendYou(text) {
-    send({ type: 'user', text, paths: files })
-    if (files.length) lastDropRect = youBub.getBoundingClientRect()
+    send({ type: 'user', text, paths: [] })
     if (sentBub) sentBub.remove()
-    sentBub = youBub; youBub = null; files = []; keyBtn.setAttribute('aria-expanded', 'false')
-    sentBub.querySelector('.body').innerHTML = esc(text || 'Here you go.') + sentBub.querySelector('.files').outerHTML
+    sentBub = youBub; youBub = null; keyBtn.setAttribute('aria-expanded', 'false')
+    sentBub.querySelector('.body').textContent = text
     const mine = sentBub; setTimeout(() => { if (sentBub === mine) { mine.remove(); sentBub = null } }, 6000)
   }
-  function addFiles(paths) { if (!paths.length) return; files.push(...paths); openYou() }
+  // a drop goes straight to the agent (you say what to do with it); the YOU bubble is only for typing
+  function addFiles(paths, at = null) {
+    if (!paths.length) return
+    lastDropRect = at
+    send({ type: 'user', text: '', paths })
+  }
 
   keyBtn.addEventListener('click', () => (youBub ? closeYou() : openYou()))
   addEventListener('keydown', e => {  // "just type": any key opens the bubble with that character
@@ -287,8 +285,10 @@
   // them back as {type: "files"}; in a plain browser the page uploads a copy and gets its path.
   addEventListener('dragover', e => { e.preventDefault(); setMouth(3) })
   addEventListener('dragleave', () => setMouth(0))
+  let dropAt = null  // where the last drop landed, so the swallow starts there
   addEventListener('drop', async e => {
     e.preventDefault(); setMouth(0)
+    dropAt = { left: e.clientX, top: e.clientY, width: 0, height: 0 }
     if (api()) return
     const paths = []
     for (const f of e.dataTransfer.files) {
@@ -296,7 +296,7 @@
       if (r.ok) paths.push((await r.json()).path)
     }
     if (!e.dataTransfer.files.length) { const t = e.dataTransfer.getData('text'); if (t) openYou(t) }
-    addFiles(paths)
+    addFiles(paths, dropAt)
   })
 
   // --- state from the local service -------------------------------------
@@ -312,7 +312,7 @@
     } else if (msg.type === 'level') setMouth(LEVELS.filter(t => msg.value >= t).length)
     else if (msg.type === 'said') { if (sentBub) { sentBub.remove(); sentBub = null } showAgent(msg.text, [], !newTurn); newTurn = false }
     else if (msg.type === 'bubble') { showAgent(msg.text, msg.links, false, msg.ask); newTurn = true; hideAgentLater() }
-    else if (msg.type === 'files') addFiles(msg.paths || [])
+    else if (msg.type === 'files') addFiles(msg.paths || [], dropAt)
     else if (msg.type === 'attached') attached(msg.paths || [], msg.kind || 'file')
   }
   function connect() {

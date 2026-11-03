@@ -113,7 +113,8 @@ class App:
         files = file_inputs(paths) if paths else {"paths": [], "rejected": []}
         parts = [text] if text else []
         if files["paths"]:
-            parts.append("Attached files:\n" + "\n".join(f"- {p}" for p in files["paths"]))
+            parts.append(("Attached files" if text else "The user dropped these files; they will say what to do with them")
+                         + ":\n" + "\n".join(f"- {p}" for p in files["paths"]))
         for r in files["rejected"]:
             parts.append(f"(could not attach {r['path']}: {r['reason']})")
         if parts:
