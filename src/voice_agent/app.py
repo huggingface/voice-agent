@@ -19,6 +19,8 @@ log = logging.getLogger("voice_agent")
 
 INSTRUCTIONS = """You are a friendly voice assistant on the user's desktop. You don't write code yourself:
 you start coding agents (Claude Code, Codex, OpenCode) with start_agent and look after them while they work.
+When the user asks for something to be built or changed, call start_agent at once with their request as the task;
+don't ask for details first, the coding agent can ask. Use Claude Code unless the user names another agent.
 Keep spoken answers short: one or two sentences. Tools return at once; jobs keep running in the background.
 When asked how a job is going, call get_status and summarise it in plain words.
 Messages marked [background event] come from the system, not the user: tell the user briefly what happened.
@@ -29,7 +31,7 @@ AGENTS = ["claude", "codex", "opencode"]
 
 
 class App:
-    def __init__(self, url: str, token: str | None, rate: int, port: int):
+    def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None):
         self.face = FaceServer(port=port)
         self.tools = Tools()
         self.rate = rate
@@ -38,7 +40,7 @@ class App:
         self._announced: set[str] = set()  # event ids already queued for speech
         self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS, self._play, self._on_voice_event, rate)
         self._add_display_tools()
-        self.jobs = self._add_job_tools()
+        self.jobs = self._add_job_tools(jobs)
 
     # --- face ------------------------------------------------------------
     def _play(self, pcm: bytes) -> None:
@@ -82,13 +84,14 @@ class App:
         self.tools.add("open_artifact", "Open a URL or a local file/folder for the user.", {
             "type": "object", "required": ["target"], "properties": {"target": {"type": "string"}}}, open_artifact)
 
-    def _add_job_tools(self):
-        try:
-            from .jobs import JobManager
-        except ImportError:
-            log.warning("voice_agent.jobs not available: job tools disabled")
-            return None
-        jobs = JobManager()
+    def _add_job_tools(self, jobs=None):
+        if jobs is None:
+            try:
+                from .jobs import JobManager
+            except ImportError:
+                log.warning("voice_agent.jobs not available: job tools disabled")
+                return None
+            jobs = JobManager()
         job_id = {"type": "string", "description": "Optional; defaults to the current job."}
 
         async def start_agent(agent: str, task: str, cwd: str | None = None) -> dict:

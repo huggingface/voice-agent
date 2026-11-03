@@ -113,11 +113,12 @@
 
   // --- bubble ------------------------------------------------------------
   const bubble = document.getElementById('bubble'), textEl = document.getElementById('text'), linksEl = document.getElementById('links')
-  let hideTimer
+  let hideTimer, raw = ''
   function showBubble(text, links = [], append = false) {
     clearTimeout(hideTimer)
     document.getElementById('who').textContent = CHARS[key].name
-    textEl.textContent = append ? textEl.textContent + text : text
+    raw = append ? raw + text : text
+    textEl.textContent = raw.replace(/<\/?[a-z][^>]*>/gi, '').trim()  // models sometimes wrap speech in <speak> tags
     if (!append) {
       linksEl.innerHTML = ''
       for (const l of links) {
