@@ -28,8 +28,10 @@
   .bub.you { margin: 0 56px 24px 0; max-width: 250px; order: 0; }  /* extra room: its tail must clear the agent's name tab */
   .bub.agent { order: 1; }   /* the agent's bubble always sits right above the mascot, its tail on the mouth */
   .bub.you .tail { right: auto; left: 18px; }              /* the user's tail points away from the mascot */
-  .bub input { font: inherit; border: 0; outline: 0; background: transparent; width: 210px; padding: 0; color: #000; user-select: text; }
-  .bub input::placeholder { color: #9aa0a6; }
+  .bub textarea { font: inherit; border: 0; outline: 0; background: transparent; width: 210px; padding: 0; color: #000; user-select: text;
+                  display: block; resize: none; overflow-y: auto; height: 1.45em; max-height: 5.8em; }  /* grows to 4 lines, then scrolls */
+  .bub textarea::placeholder { color: #9aa0a6; }
+  .bub.you .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
   .btns:empty { display: none; }
   .pbtn { font-family: var(--pixel); font-size: 11px; padding: 4px 8px 3px; border: 2px solid #000; background: #fff; color: #000;
@@ -243,21 +245,24 @@
     if (sentBub) { sentBub.remove(); sentBub = null }
     if (!youBub) {
       youBub = makeBubble('you', 'YOU', true)
-      youBub.querySelector('.body').innerHTML = '<input placeholder="type or paste, enter to send">'
+      youBub.querySelector('.body').innerHTML = '<textarea rows="1" placeholder="type or paste, enter to send"></textarea>'
       stack.append(youBub); keyBtn.setAttribute('aria-expanded', 'true')
-      const inp = youBub.querySelector('input')
+      const inp = youBub.querySelector('textarea')
+      inp.addEventListener('input', () => grow(inp))
       inp.addEventListener('keydown', e => {
         e.stopPropagation()
+        if (e.key === 'Enter' && e.shiftKey) return  // shift+enter: new line
         // handled keys are consumed, or macOS beeps once the input they were typed into is gone
         if (e.key === 'Escape' || e.key === 'Enter') e.preventDefault()
         if (e.key === 'Escape') closeYou()
         if (e.key === 'Enter' && inp.value.trim()) sendYou(inp.value.trim())
       })
     }
-    const inp = youBub.querySelector('input')
-    if (initial) inp.value += initial
+    const inp = youBub.querySelector('textarea')
+    if (initial) { inp.value += initial; grow(inp) }
     inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length)
   }
+  function grow(inp) { inp.style.height = 'auto'; inp.style.height = inp.scrollHeight + 'px' }
   function closeYou() { if (youBub) youBub.remove(); youBub = null; keyBtn.setAttribute('aria-expanded', 'false') }
   let sentBub = null, lastDropRect = null  // the last thing you sent stays until the agent answers (or 6 s)
   function sendYou(text) {
@@ -281,7 +286,7 @@
     if (e.key.length === 1) { e.preventDefault(); openYou(e.key) }
   })
   addEventListener('paste', e => {
-    if (youBub && document.activeElement === youBub.querySelector('input')) return
+    if (youBub && document.activeElement === youBub.querySelector('textarea')) return
     const t = e.clipboardData.getData('text'); if (t) { e.preventDefault(); openYou(t) }
   })
   // Dropped files: in the app window pywebview reports the real paths to the service, which sends
