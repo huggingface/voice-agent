@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VOICE AGENT - PR #5 - Auto approvals</title>
+<style>
+  /* ---------- fonts (files in ./fonts, copied from the skill's assets/fonts) ---------- */
+  /* Leroy-template lettering for every drawing label. */
+  @font-face { font-family: "Routed Gothic"; src: url("fonts/routed-gothic.ttf"); unicode-range: U+0000-0030, U+0032-FFFF; }
+  @font-face { font-family: "Routed Gothic Narrow"; src: url("fonts/routed-gothic-narrow.ttf"); unicode-range: U+0000-0030, U+0032-FFFF; }
+  /* Leroy's plain "1" reads as "I" (API V1, T1). Borrow a flagged one. Delete these two
+     rules for a strictly period look on pages without versions or subscripts. */
+  @font-face { font-family: "Routed Gothic"; src: local("Helvetica Neue"), local("HelveticaNeue"), local("Arial"); unicode-range: U+0031; }
+  @font-face { font-family: "Routed Gothic Narrow"; src: local("Helvetica Neue"), local("HelveticaNeue"), local("Arial"); unicode-range: U+0031; }
+  /* IBM Selectric Letter Gothic: crew checklists only. */
+  @font-face { font-family: "Letter Gothic"; src: url("fonts/LetterGothicCode-R.ttf"); font-weight: 400; }
+  @font-face { font-family: "Letter Gothic"; src: url("fonts/LetterGothicCode-B.ttf"); font-weight: 700; }
+
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @media print { html, body { background: none; } }
+
+  :root {
+    --ink: #000000;
+    --paper: #ffffff;   /* screen only; print is pure white (below) */
+    --type: "Iowan Old Style", "Iowan", Georgia, serif;
+    --leroy: "Routed Gothic Narrow", "Routed Gothic", sans-serif;
+    --selectric: "Letter Gothic", "Courier", monospace;
+  }
+  /* Must come after :root. A printed off-white tint is halftoned into dots. */
+  @media print { :root { --paper: #ffffff; } }
+
+  .page {
+    position: relative;
+    width: 210mm;
+    height: 297mm;
+    margin: 0 auto;
+    padding: 9mm 15mm 0 16mm;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--type);
+    font-size: 8pt;
+    line-height: 1.33;
+    letter-spacing: 0.055em;   /* the Selectric typewriter spacing */
+    overflow: hidden;
+  }
+
+  /* ---------- running head / foot ---------- */
+  .head { text-align: center; line-height: 1.25; }
+  .head .doc { font-weight: 700; font-size: 8.6pt; letter-spacing: 0.06em; }
+  .head .title { font-weight: 700; font-size: 8.6pt; letter-spacing: 0.08em; }
+  .head .part { margin-top: 2.2mm; font-size: 8.2pt; letter-spacing: 0.1em; }
+  .rule { height: 0; border-top: 1.5pt solid var(--ink); margin: 1.4mm -2mm 0; }
+
+  .foot { position: absolute; left: 16mm; right: 15mm; bottom: 8mm; }
+  .foot .rule { margin: 0 -2mm 1.6mm; }
+  .foot .sub { text-align: center; letter-spacing: 0.1em; font-size: 8.2pt; }
+  .foot .line { display: flex; align-items: baseline; justify-content: space-between; margin-top: 2.2mm; font-size: 8.2pt; }
+  .foot .fill { display: inline-block; border-bottom: 0.6pt solid var(--ink); text-align: center; padding: 0 1mm; font-size: 8.8pt; letter-spacing: 0.03em; }
+
+  /* ---------- section opener ---------- */
+  .opener { text-align: center; letter-spacing: 0.12em; margin: 3.4mm 0 2mm; line-height: 1.6; }
+
+  /* ---------- numbered paragraphs ---------- */
+  .para { display: grid; grid-template-columns: 19mm 1fr; position: relative; }
+  .para .num { letter-spacing: 0.08em; }
+  .para h2, .para h3 { margin: 0 0 0.8mm; font: inherit; font-weight: 400; letter-spacing: 0.08em; }
+  .para h3 { text-decoration: underline; text-underline-offset: 1.6pt; text-decoration-thickness: 0.5pt; letter-spacing: 0.06em; }
+  .para p { margin: 0 0 1mm; text-indent: 9mm; text-align: left; }
+  .para p.flush { text-indent: 0; }
+  .changebar { position: absolute; left: -9mm; width: 1.3mm; background: var(--ink); }
+  .nowrap { white-space: nowrap; }
+
+  /* ---------- figures ---------- */
+  figure { margin: 1.6mm 0 0; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figcaption { text-align: center; margin-top: 0.6mm; letter-spacing: 0.07em; }
+  figcaption .n { margin-right: 3mm; }
+
+  /* SVG units are millimetres on paper: a figure 180 units wide fills the 179 mm column. */
+  svg text { font-family: var(--leroy); fill: var(--ink); letter-spacing: 0.04px; }
+  svg .o    { fill: none; stroke: var(--ink); stroke-width: 0.42; stroke-linejoin: round; stroke-linecap: round; } /* object line */
+  svg .of   { fill: var(--paper); stroke: var(--ink); stroke-width: 0.42; stroke-linejoin: round; }               /* object, opaque */
+  svg .t    { fill: none; stroke: var(--ink); stroke-width: 0.17; stroke-linecap: round; }                        /* thin detail */
+  svg .hid  { fill: none; stroke: var(--ink); stroke-width: 0.22; stroke-dasharray: 1.3 0.7; }                     /* hidden */
+  svg .cl   { fill: none; stroke: var(--ink); stroke-width: 0.16; stroke-dasharray: 5 0.8 0.9 0.8; }               /* centerline */
+  svg .cut  { fill: none; stroke: var(--ink); stroke-width: 0.5; stroke-dasharray: 5 1 1 1; }                      /* section cut */
+  svg .ld   { fill: none; stroke: var(--ink); stroke-width: 0.16; marker-end: url(#nh-leader); }                   /* leader */
+  svg .dim  { fill: none; stroke: var(--ink); stroke-width: 0.16; marker-start: url(#nh-dim); }                    /* dimension half */
+  svg .w    { fill: none; stroke: var(--ink); stroke-width: 0.3; stroke-linejoin: round; }                         /* wire */
+  svg .wa   { fill: none; stroke: var(--ink); stroke-width: 0.3; stroke-linejoin: round; marker-end: url(#nh-arrow); } /* wire with arrow */
+  svg .box  { fill: var(--paper); stroke: var(--ink); stroke-width: 0.45; }
+  svg .panel{ fill: none; stroke: var(--ink); stroke-width: 0.3; stroke-dasharray: 2 1; }
+  svg .ev   { fill: none; stroke: var(--ink); stroke-width: 0.18; stroke-dasharray: 1 0.7; }                       /* timeline event */
+  svg .vid  { fill: url(#nh-hatch); stroke: var(--ink); stroke-width: 0.35; }                                      /* hatched bar */
+  svg .aud  { fill: var(--paper); stroke: var(--ink); stroke-width: 0.35; }                                        /* plain bar */
+  svg .gap  { fill: var(--paper); stroke: var(--ink); stroke-width: 0.35; stroke-dasharray: 0.6 0.5; }             /* dotted bar */
+  svg .grain{ fill: url(#nh-dots); stroke: var(--ink); stroke-width: 0.35; }                                       /* granular, powder, fill */
+  svg .dot  { fill: var(--ink); }
+  svg .lbl   { font-size: 2.35px; }                                         /* callouts, box titles */
+  svg .lbl-s { font-size: 2.05px; }                                         /* secondary lines, wire names */
+  svg .lbl-b { font-size: 2.5px; font-family: "Routed Gothic", sans-serif; } /* view titles, big letters */
+  svg .code  { font-size: 2.4px; font-family: "Routed Gothic", sans-serif; } /* figure code, bottom right */
+
+  /* ---------- lower band: data table + notice + checklist ---------- */
+  .lower { display: grid; grid-template-columns: 1fr 64mm; column-gap: 6mm; margin-top: 2.8mm; }
+  .tcap { text-align: center; letter-spacing: 0.07em; margin: 0 0 0.8mm; }
+  table { width: 100%; border-collapse: collapse; font-size: 7.3pt; line-height: 1.2; }
+  th, td { border: 0.6pt solid var(--ink); padding: 0.35mm 1.6mm; text-align: left; vertical-align: top; font-weight: 400; }
+  thead th { text-align: center; letter-spacing: 0.1em; padding: 0.5mm 1.6mm; }
+  td.v { white-space: nowrap; }
+
+  .notice { text-align: left; margin-bottom: 1.8mm; }
+  .notice .tag { display: block; text-align: center; letter-spacing: 0.18em; font-weight: 700; text-decoration: underline; text-underline-offset: 1.6pt; text-decoration-thickness: 0.6pt; margin-bottom: 0.8mm; }
+  .notice p { margin: 0; font-size: 7.4pt; line-height: 1.28; }
+
+  .card { border: 0.8pt solid var(--ink); font-family: var(--selectric); font-size: 7.1pt; line-height: 1.3; letter-spacing: 0; }
+  .card .bar { background: var(--ink); color: var(--paper); font-weight: 700; padding: 0.5mm 1.8mm; display: flex; justify-content: space-between; }
+  .card ol { list-style: none; margin: 0; padding: 0.8mm 1.8mm 1mm; }
+  .card li { display: grid; grid-template-columns: 3.2mm 1fr; white-space: pre; }
+
+  /* black thumb tab, bleeds off the trim edge */
+  .tab { position: absolute; right: 0; top: 112mm; width: 8.5mm; height: 17mm; background: var(--ink); color: var(--paper);
+    font-family: "Routed Gothic", sans-serif; font-size: 8pt; letter-spacing: 0.08em; display: flex; align-items: center; justify-content: center; }
+
+svg .existing {fill:#fff;stroke:#000;stroke-width:.25}
+svg .modified {fill:#fff;stroke:#000;stroke-width:.5}
+svg .flow {fill:none;stroke:#000;stroke-width:.5;marker-end:url(#nh-arrow)}
+svg .signal {fill:none;stroke:#000;stroke-width:.25;stroke-dasharray:1 .7;marker-end:url(#nh-arrow)}
+svg .tagbox {fill:#000;stroke:none}
+svg .tagtext {fill:#fff;font-size:2.05px}
+svg .callout {fill:#fff;stroke:#000;stroke-width:.25}
+.kind {background:#000;color:#fff;padding:.3mm 1.5mm;margin-left:2mm}
+.foot .line {font-size:6.6pt;line-height:1.3}
+</style>
+</head>
+<body>
+
+<!-- Shared drawing defs: every figure on the page uses these ids. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="nh-leader" viewBox="0 0 6 4" refX="5.6" refY="2" markerWidth="2.1" markerHeight="1.05" markerUnits="userSpaceOnUse" orient="auto" preserveAspectRatio="none"><path d="M0,0 L6,2 L0,4 Z" fill="#000"/></marker>
+    <marker id="nh-arrow" viewBox="0 0 6 4" refX="5.6" refY="2" markerWidth="2.4" markerHeight="1.3" markerUnits="userSpaceOnUse" orient="auto" preserveAspectRatio="none"><path d="M0,0 L6,2 L0,4 Z" fill="#000"/></marker>
+    <marker id="nh-dim" viewBox="0 0 6 4" refX="0" refY="2" markerWidth="2.2" markerHeight="0.95" markerUnits="userSpaceOnUse" orient="auto" preserveAspectRatio="none"><path d="M6,0 L0,2 L6,4 Z" fill="#000"/></marker>
+    <pattern id="nh-hatch" width="1.1" height="1.1" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="1.1" stroke="#000" stroke-width="0.2"/></pattern>
+    <pattern id="nh-bp" width="1.4" height="1.4" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="0.7" height="1.4" fill="#000"/></pattern>
+    <pattern id="nh-dots" width="1.3" height="1.3" patternUnits="userSpaceOnUse"><circle cx="0.32" cy="0.32" r="0.15" fill="#000"/><circle cx="0.97" cy="0.97" r="0.15" fill="#000"/></pattern>
+  </defs>
+</svg>
+
+<div class="page">
+
+  <header class="head">
+    <div class="doc">VOICE AGENT - PR #5 <span class="kind">NEW FEATURE</span></div>
+    <div class="title">AUTO APPROVALS FOR THREE CODING AGENTS</div>
+    <div class="part">NATIVE MODES - EXISTING USER HANDOFF</div><div class="rule"></div>
+  </header><div class="tab">AUT</div>
+  <div class="opener">FEWER PERMISSION CLICKS WHILE CODING</div>
+  <section class="para"><div class="num">1</div><div><h2>INTRODUCTION.</h2>
+    <p>Jobs now start with automatic approvals. Claude and Codex use their native reviewers;
+    OpenCode follows its CLI auto behavior. Native restrictions still apply, and questions
+    retain the existing user handoff. The former Claude edit hook is removed.</p></div></section>
+  <figure><svg viewBox="0 0 180 94" role="img" aria-label="Existing job manager selects three adapters with changed approval behavior">
+    <rect class="existing" x="4" y="4" width="43" height="15"/>
+    <text class="lbl" x="25.5" y="10" text-anchor="middle">VOICE TOOLS</text>
+    <text class="lbl-s" x="25.5" y="15" text-anchor="middle">START / FOLLOW-UP</text>
+    <line class="wa" x1="47" y1="11.5" x2="65" y2="11.5"/>
+    <rect class="existing" x="65" y="4" width="50" height="15"/>
+    <text class="lbl" x="90" y="10" text-anchor="middle">JOBMANAGER</text>
+    <text class="lbl-s" x="90" y="15" text-anchor="middle">SESSION / NEXT TURN</text>
+    <path class="wa" d="M90,19 V29 H29 V40"/>
+    <path class="wa" d="M90,29 V40"/>
+    <path class="wa" d="M90,29 H151 V40"/>
+    <text class="lbl-s" x="98" y="26">SELECT AGENT</text>
+    <rect class="panel" x="1" y="33" width="178" height="37"/>
+    <text class="lbl-s" x="4" y="37">JOBS/BACKENDS.PY</text>
+    <rect class="modified" x="4" y="40" width="50" height="25"/>
+    <rect class="modified" x="65" y="40" width="50" height="25"/>
+    <rect class="modified" x="126" y="40" width="50" height="25"/>
+    <rect class="tagbox" x="44" y="40" width="10" height="4"/><text class="tagtext" x="49" y="43" text-anchor="middle">MOD</text>
+    <rect class="tagbox" x="105" y="40" width="10" height="4"/><text class="tagtext" x="110" y="43" text-anchor="middle">MOD</text>
+    <rect class="tagbox" x="166" y="40" width="10" height="4"/><text class="tagtext" x="171" y="43" text-anchor="middle">MOD</text>
+    <text class="lbl" x="29" y="47" text-anchor="middle">CLAUDEBACKEND</text>
+    <text class="lbl-s" x="29" y="53" text-anchor="middle">PERMISSION_MODE: AUTO</text>
+    <text class="lbl-s" x="29" y="59" text-anchor="middle">NEW / RESUMED CLIENT</text>
+    <text class="lbl" x="90" y="47" text-anchor="middle">CODEXBACKEND</text>
+    <text class="lbl-s" x="90" y="53" text-anchor="middle">ON-REQUEST / AUTO_REVIEW</text>
+    <text class="lbl-s" x="90" y="59" text-anchor="middle">WORKSPACE-WRITE</text>
+    <text class="lbl" x="151" y="47" text-anchor="middle">OPENCODEBACKEND</text>
+    <text class="lbl-s" x="151" y="53" text-anchor="middle">PERMISSION ASK: ONCE</text>
+    <text class="lbl-s" x="151" y="59" text-anchor="middle">QUESTIONS: USER</text>
+    <circle class="callout" cx="8" cy="43" r="2.1"/><text class="lbl-s" x="8" y="43.7" text-anchor="middle">1</text>
+    <circle class="callout" cx="69" cy="43" r="2.1"/><text class="lbl-s" x="69" y="43.7" text-anchor="middle">2</text>
+    <circle class="callout" cx="130" cy="43" r="2.1"/><text class="lbl-s" x="130" y="43.7" text-anchor="middle">3</text>
+    <line class="flow" x1="29" y1="65" x2="29" y2="75"/>
+    <line class="flow" x1="90" y1="65" x2="90" y2="75"/>
+    <line class="flow" x1="151" y1="65" x2="151" y2="75"/>
+    <rect class="existing" x="4" y="75" width="50" height="10"/><text class="lbl" x="29" y="81" text-anchor="middle">CLAUDE AGENT SDK</text>
+    <rect class="existing" x="65" y="75" width="50" height="10"/><text class="lbl" x="90" y="81" text-anchor="middle">CODEX APP-SERVER</text>
+    <rect class="existing" x="126" y="75" width="50" height="10"/><text class="lbl" x="151" y="81" text-anchor="middle">OPENCODE HTTP / SSE</text>
+    <text class="lbl-s" x="4" y="91">LEGEND: THIN = EXISTING; HEAVY + MOD = CHANGED; DASHED = EVENT</text>
+    <text class="code" x="178" y="93" text-anchor="end">AUT-501A</text>
+  </svg><figcaption><span class="n">Figure 1.</span>Three Adapters; Three Native Approval Paths</figcaption></figure>
+  <section class="para" style="margin-top:2.2mm"><div class="num">2</div><div><h2>HOW IT WORKS.</h2>
+    <p>(1) Claude receives auto mode at client creation. (2) Codex applies its reviewer,
+    approval policy and sandbox on thread/start and thread/resume. (3) OpenCode answers
+    permission events once, after server deny checks; question events still wait for a person.</p></div></section>
+  <section class="para"><div class="num">2.1</div><div><h3>Explicit session defaults.</h3>
+    <p class="flush">New sessions and restored sessions receive the same approval settings.
+    The app does not rewrite the user's CLI configuration files.</p></div></section>
+  <figure><svg viewBox="0 0 180 42" role="img" aria-label="OpenCode checks explicit deny rules before publishing a permission request for one-time approval">
+    <text class="lbl-b" x="3" y="4">DETAIL A - OPENCODE AUTO MATCHES RUN --AUTO</text>
+    <rect class="existing" x="3" y="12" width="35" height="12"/>
+    <text class="lbl-s" x="20.5" y="17" text-anchor="middle">SERVER EVALUATES</text><text class="lbl-s" x="20.5" y="21" text-anchor="middle">PERMISSION RULES</text>
+    <line class="signal" x1="38" y1="18" x2="61" y2="18"/>
+    <text class="lbl-s" x="41" y="15">ASK</text>
+    <rect class="modified" x="61" y="12" width="52" height="12"/>
+    <rect class="tagbox" x="103" y="8" width="10" height="4"/><text class="tagtext" x="108" y="11" text-anchor="middle">MOD</text>
+    <text class="lbl-s" x="87" y="17" text-anchor="middle">ADAPTER: PERMISSION.ASKED</text><text class="lbl-s" x="87" y="21" text-anchor="middle">POST REPLY = ONCE</text>
+    <line class="flow" x1="113" y1="18" x2="138" y2="18"/>
+    <rect class="existing" x="138" y="12" width="38" height="12"/>
+    <text class="lbl" x="157" y="19" text-anchor="middle">TOOL CONTINUES</text>
+    <path class="wa" d="M20.5,24 V33 H43"/>
+    <text class="lbl-s" x="25" y="31">DENY</text>
+    <rect class="existing" x="43" y="29" width="31" height="9"/><text class="lbl-s" x="58.5" y="34.5" text-anchor="middle">BLOCKED ON SERVER</text>
+    <text class="lbl-s" x="87" y="33">QUESTION.ASKED - EXISTING USER HANDOFF</text>
+    <text class="code" x="178" y="41" text-anchor="end">AUT-502A</text>
+  </svg><figcaption><span class="n">Figure 2.</span>Explicit Denies Do Not Become Approval Requests</figcaption></figure>
+  <div class="lower"><div>
+    <section class="para"><div class="num">3</div><div><h2>DATA.</h2></div></section>
+    <div class="tcap">Table 1. Selected Modes and Validation</div>
+    <table><thead><tr><th>Control</th><th>Value / check</th></tr></thead><tbody>
+      <tr><td>Claude permission_mode</td><td>auto</td></tr>
+      <tr><td>Codex approvalsReviewer</td><td>auto_review</td></tr>
+      <tr><td>Codex approvalPolicy</td><td>on-request</td></tr>
+      <tr><td>Codex sandbox</td><td>workspace-write</td></tr>
+      <tr><td>OpenCode permission reply</td><td>once</td></tr>
+      <tr><td>Offline suite</td><td>6 passing; no extra tests</td></tr>
+    </tbody></table>
+  </div><div>
+    <div class="notice"><span class="tag">NOTE</span><p>Native Claude connection and Codex
+    thread-start settings were checked without model prompts. Actual auto-reviewed work
+    remains a desktop check.</p></div>
+    <div class="card"><div class="bar"><span>DESKTOP CHECK</span><span>AUTO</span></div><ol>
+      <li><span>1</span><span>Update coding CLIs</span></li>
+      <li><span>2</span><span>Run voice-agent</span></li>
+      <li><span>3</span><span>Start a coding job</span></li>
+      <li><span>4</span><span>Check routine work proceeds</span></li>
+      <li><span>5</span><span>Answer any real questions</span></li>
+    </ol></div>
+  </div></div>
+  <footer class="foot"><div class="rule"></div>
+    <div class="sub">DIFF: BACKENDS.PY - TEST_JOBS.PY - README.MD - DOCS/JOBS.MD</div>
+    <div class="line">PR #5 - cx/auto-mode - opened 3 Nov 2026 - last commit 3 Nov 2026 - 1 commit, +114 / -71</div>
+  </footer>
+
+</div>
+
+<script>
+  // Fit check: room left between the last content block and the footer.
+  // .page hides overflow, so without this an overfull page fails silently.
+  // render.sh prints the result from <html data-fit>.
+  document.fonts.ready.then(() => {
+    const page = document.querySelector('.page')
+    const foot = page.querySelector('.foot')
+    let bottom = 0
+    for (const el of page.children) {
+      if (el === foot || el.classList.contains('tab')) continue
+      bottom = Math.max(bottom, el.getBoundingClientRect().bottom)
+    }
+    const free = (foot.getBoundingClientRect().top - bottom) * 25.4 / 96
+    document.documentElement.dataset.fit = free >= 0 ? `ok, ${free.toFixed(1)} mm free above the footer` : `OVERFLOW by ${(-free).toFixed(1)} mm`
+  })
+</script>
+</body>
+</html>
