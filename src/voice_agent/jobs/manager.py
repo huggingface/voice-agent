@@ -245,7 +245,10 @@ class JobManager:
                 except (Exception, asyncio.CancelledError):
                     pass  # Always finish local cleanup below.
             if task:
-                task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=3)
+                except (Exception, asyncio.CancelledError):
+                    task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             if runner:
                 await runner.close()
