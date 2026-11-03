@@ -11,7 +11,7 @@ and a finished job wakes the conversation.
 
 ```sh
 uv sync
-export HF_TOKEN=hf_...                     # your HF token; the load balancer checks it
+export HF_TOKEN=hf_...                     # or run `hf auth login` once; the load balancer checks it
 export HF_VOICE_URL=https://<hosted HF-voice load balancer>   # ask in #voice-agent
 uv run voice-agent
 ```

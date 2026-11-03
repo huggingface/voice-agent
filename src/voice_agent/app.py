@@ -191,6 +191,14 @@ class App:
             await self.face.stop()
 
 
+def hf_token() -> str | None:
+    """$HF_TOKEN, else the token saved by `hf auth login`."""
+    if os.environ.get("HF_TOKEN"):
+        return os.environ["HF_TOKEN"]
+    path = os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "token")
+    return open(path).read().strip() if os.path.exists(path) else None
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Local voice agent for coding agents.")
     p.add_argument("--url", default=os.environ.get("HF_VOICE_URL"),
@@ -202,7 +210,7 @@ def main() -> None:
     if not a.url:
         p.error("set --url or $HF_VOICE_URL")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
-    app = App(a.url, os.environ.get("HF_TOKEN"), a.rate, a.port)
+    app = App(a.url, hf_token(), a.rate, a.port)
 
     try:
         import webview
