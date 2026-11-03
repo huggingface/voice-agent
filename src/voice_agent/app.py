@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -294,6 +295,7 @@ def main() -> None:
     def on_loaded() -> None:
         from webview.dom import DOMEventHandler
         window.dom.document.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=True)
+        api.focus_window()
 
     window.events.loaded += on_loaded
     webview.start()
@@ -310,6 +312,24 @@ class WindowApi:
 
     def move_window(self, x: float, y: float) -> None:
         self._window.move(int(x), int(y))
+
+    def focus_window(self) -> None:
+        """macOS: make the page the key responder so typing reaches it (no error beep), and stop the
+        system dragging the transparent window by its background, which hides the drag from the page."""
+        if sys.platform != "darwin":
+            return
+        import AppKit
+        from PyObjCTools import AppHelper
+        from webview.platforms.cocoa import BrowserView
+
+        def focus():
+            native = self._window.native
+            native.setMovableByWindowBackground_(False)
+            AppKit.NSApp.activateIgnoringOtherApps_(True)
+            native.makeKeyAndOrderFront_(None)
+            native.makeFirstResponder_(BrowserView.instances[self._window.uid].webview)
+
+        AppHelper.callAfter(focus)
 
 
 if __name__ == "__main__":
