@@ -78,6 +78,13 @@ This is a host integration hook; permission answers are not automatically
 derived from arbitrary voice-model output. Ordinary follow-ups cannot resolve
 a pending permission request. Existing CLI permission policies are retained.
 
+For Claude, a `PreToolUse` hook auto-approves `Write` and `Edit` only when the
+absolute file target resolves inside that job's workspace. The resolved path
+is passed back to the tool. Outside paths, symlink escapes and ambiguous relative
+paths fall through to the normal permission flow, as does Bash. Native deny and
+explicit ask rules still apply. The session remains in `default` permission mode;
+it does not enable the broader `acceptEdits` mode's shell filesystem approvals.
+
 ## Persistence and checks
 
 The root contains an atomically replaced `jobs.json`, an append-only
@@ -87,8 +94,8 @@ sent to a model automatically. An explicit follow-up resumes the saved session.
 This does not reconnect to old processes or control a PID read from disk.
 Recent-action history starts fresh after restart; the journal retains it.
 
-Three small offline smoke checks cover background work and queued follow-ups,
-notification replay/acknowledgment, stop, native-request handoff and failure:
+Four small offline checks cover workspace edit boundaries, background work and
+queued follow-ups, notification replay/acknowledgment, stop, request handoff and failure:
 
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -p test_jobs.py -v

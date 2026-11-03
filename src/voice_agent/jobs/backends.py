@@ -8,6 +8,36 @@ import os
 import re
 import signal
 import uuid
+from pathlib import Path
+
+
+def workspace_edit_hook(cwd: str):
+    """Approve ordinary edit tools only when their resolved target is in cwd.
+
+    A hook preserves native deny/ask rules. Broad acceptEdits mode would also
+    approve some shell filesystem operations before can_use_tool is called.
+    """
+    workspace = Path(cwd).resolve()
+
+    async def approve(input_data, tool_use_id, context):
+        if input_data.get("tool_name") not in {"Write", "Edit"}:
+            return {}
+        inputs = input_data.get("tool_input", {})
+        value = inputs.get("file_path")
+        if not isinstance(value, str) or not value or not Path(value).is_absolute():
+            return {}  # Ambiguous relative paths retain the ordinary prompt.
+        try:
+            target = Path(value).resolve()
+            if target == workspace or not target.is_relative_to(workspace):
+                return {}
+        except (OSError, RuntimeError, ValueError):
+            return {}
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "allow",
+            "updatedInput": {**inputs, "file_path": str(target)},
+        }}
+
+    return approve
 
 
 class Process:
@@ -187,7 +217,9 @@ class ClaudeBackend:
                 finally:
                     self._requests.pop(request_id, None)
 
-            options = {"cwd": cwd, "permission_mode": "default", "can_use_tool": can_use_tool}
+            options = {"cwd": cwd, "permission_mode": "default", "can_use_tool": can_use_tool,
+                       "hooks": {"PreToolUse": [sdk.HookMatcher(
+                           matcher="Write|Edit", hooks=[workspace_edit_hook(cwd)])]}}
             if session_id:
                 options["resume"] = session_id
             self.client = sdk.ClaudeSDKClient(options=sdk.ClaudeAgentOptions(**options))

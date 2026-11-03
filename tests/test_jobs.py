@@ -3,8 +3,10 @@
 import asyncio
 import tempfile
 import unittest
+from pathlib import Path
 
 from voice_agent.jobs import JobManager
+from voice_agent.jobs.backends import workspace_edit_hook
 
 
 class FakeAgent:
@@ -44,6 +46,26 @@ async def wait_for(manager, kind):
 
 
 class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_workspace_edit_permissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "job"
+            root.mkdir()
+            outside = Path(folder) / "job-other"
+            outside.mkdir()
+            (root / "escape").symlink_to(outside, target_is_directory=True)
+            hook = workspace_edit_hook(str(root))
+            for tool in ["Write", "Edit"]:
+                result = await hook({"tool_name": tool, "tool_input": {
+                    "file_path": str(root / "site" / "index.html")}}, None, None)
+                self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "allow")
+            for path in [outside / "index.html", root / "escape" / "index.html",
+                         root / ".." / "job-other" / "index.html", Path("index.html")]:
+                result = await hook({"tool_name": "Write", "tool_input": {
+                    "file_path": str(path)}}, None, None)
+                self.assertEqual(result, {})
+            self.assertEqual(await hook({"tool_name": "Bash", "tool_input": {
+                "file_path": str(root / "index.html"), "command": "touch index.html"}}, None, None), {})
+
     async def test_background_followup_and_reconnect(self):
         with tempfile.TemporaryDirectory() as root:
             backend = FakeAgent()
