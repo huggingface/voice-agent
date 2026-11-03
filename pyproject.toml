@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.9",
+    "claude-agent-sdk>=0.2.177",
+    "httpx>=0.28",
     "numpy>=1.26",
     "sounddevice>=0.4.6",
     "pywebview>=5.0",

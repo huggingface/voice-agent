@@ -31,33 +31,61 @@ class RealtimeSession:
     """
 
     def __init__(self, url: str, token: str | None, tools: Tools, instructions: str,
-                 on_audio: Callable[[bytes], None], on_event: Callable[[str, object], None] = lambda k, d: None):
+                 on_audio: Callable[[bytes], None], on_event: Callable[[str, object], None] = lambda k, d: None,
+                 rate: int = 24000):
         self.url, self.token, self.tools, self.instructions = url, token, tools, instructions
-        self.on_audio, self.on_event = on_audio, on_event
+        self.on_audio, self.on_event, self.rate = on_audio, on_event, rate
         self.ws: aiohttp.ClientWebSocketResponse | None = None
         self.user_speaking = False
         self.responding = False
-        self.pending_notes: deque[str] = deque()  # events waiting for a quiet moment
+        self.pending_notes: deque[tuple[str, Callable[[], None] | None]] = deque()  # waiting for a quiet moment
         self.tool_outputs_waiting = 0  # tool results sent but not yet answered with response.create
         self._tasks: set[asyncio.Task] = set()
 
-    async def run(self) -> None:
+    async def connect_url(self, http: aiohttp.ClientSession) -> tuple[str, dict]:
+        """A ws(s)://…/v1/realtime URL is dialled directly. Any other URL is the hosted HF-voice
+        load balancer: POST /session for a per-session compute URL, waiting in its queue if full."""
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
-        async with aiohttp.ClientSession() as http, http.ws_connect(self.url, headers=headers, heartbeat=20) as ws:
-            self.ws = ws
-            await self.send({"type": "session.update", "session": {
-                "type": "realtime",
-                "instructions": self.instructions,
-                "tools": self.tools.schemas(),
-                "audio": {"input": {"turn_detection": {"type": "server_vad", "interrupt_response": True}}},
-            }})
-            self.on_event("listening", None)
-            async for msg in ws:
-                if msg.type == aiohttp.WSMsgType.TEXT:
-                    await self.handle(json.loads(msg.data))
-                elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                    break
+        if self.url.startswith(("ws://", "wss://")):
+            return self.url, headers
+        base = self.url.rstrip("/")
+        lb_headers = {**headers, "X-Reachy-Mini-Authorization": headers.get("Authorization", ""),
+                      "Content-Type": "application/json"}
+        async with http.post(f"{base}/session", data="{}", headers=lb_headers) as r:
+            grant = await r.json()
+            if r.status != 200:
+                raise ConnectionError(f"HF-voice session refused ({r.status}): {grant}")
+        while grant.get("state") == "queued":  # poll until we reach the front
+            await asyncio.sleep(2)
+            async with http.get(f"{base}/queue/{grant['queue_id']}", headers=lb_headers) as r:
+                grant = await r.json()
+        return grant["connect_url"], {}  # the connect URL carries its own short-lived token
+
+    async def run(self) -> None:
+        async with aiohttp.ClientSession() as http:
+            url, headers = await self.connect_url(http)
+            async with http.ws_connect(url, headers=headers, heartbeat=20) as ws:
+                await self._converse(ws)
         self.ws = None
+
+    async def _converse(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        self.ws = ws
+        self.user_speaking = self.responding = False
+        self.tool_outputs_waiting = 0
+        await self.send({"type": "session.update", "session": {
+            "type": "realtime",
+            "instructions": self.instructions,
+            "tools": self.tools.schemas(),
+            "audio": {"input": {"format": {"type": "audio/pcm", "rate": self.rate},
+                                "turn_detection": {"type": "server_vad", "interrupt_response": True}},
+                      "output": {"format": {"type": "audio/pcm", "rate": self.rate}}},
+        }})
+        self.on_event("listening", None)
+        async for msg in ws:
+            if msg.type == aiohttp.WSMsgType.TEXT:
+                await self.handle(json.loads(msg.data))
+            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                break
 
     async def send(self, event: dict) -> None:
         if self.ws is not None and not self.ws.closed:
@@ -66,12 +94,13 @@ class RealtimeSession:
     async def send_audio(self, pcm16: bytes) -> None:
         await self.send({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm16).decode()})
 
-    async def notify(self, text: str) -> None:
+    async def notify(self, text: str, on_delivered: Callable[[], None] | None = None) -> None:
         """Tell the model about something that happened (e.g. a job finished) and let it speak.
 
         Waits until the user is not talking and no answer is playing, so it never cuts anyone off.
+        on_delivered runs once the note has been handed to the model.
         """
-        self.pending_notes.append(text)
+        self.pending_notes.append((text, on_delivered))
         await self._flush()
 
     async def handle(self, ev: dict) -> None:
@@ -113,11 +142,13 @@ class RealtimeSession:
         if self.user_speaking or self.responding or self.ws is None:
             return
         while self.pending_notes:
-            note = self.pending_notes.popleft()
+            note, on_delivered = self.pending_notes.popleft()
             await self.send({"type": "conversation.item.create", "item": {
                 "type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": f"[background event, not said by the user] {note}"}]}})
             self.tool_outputs_waiting += 1
+            if on_delivered:
+                on_delivered()
         if self.tool_outputs_waiting:
             self.tool_outputs_waiting = 0
             self.responding = True  # until response.created / response.done arrive

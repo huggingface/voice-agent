@@ -1,35 +1,24 @@
 // Pixel characters. Each letter of a map is a colour from `pal`; '.' is empty.
-// claude and codex come from the claude-talking prototype. hf is variation B (waving);
+// claude and codex come from the claude-talking prototype. hf is variation A2, approved by Leandro;
 // opencode is a placeholder until we draw a proper one.
 // mouth: a dark rect at (cx, y) in map pixels; shapes[level] = [width, height] for levels 0..3.
 const CHARS = {
   hf: {
+    // flat, Clawd-style HF mascot: no legs, softly rounded corners, orange hands
     name: 'Hugging Face', cell: [10, 10],
-    pal: { '#': '#ffd21e', o: '#3a3b45', h: '#ff9d0b', d: '#d97a00', k: '#3a3b45', w: '#ffffff', m: '#3a3b45', t: '#ff323d' },
+    pal: { '#': '#ffd21e', h: '#ff9d0b', k: '#3a3b45' },
     map: [
-      ".........oooooooo.........",
-      ".......oo########oo.......",
-      "......o############o......",
-      ".....o##############o.....",
-      ".oooo################oooo.",
-      "ohhhho##############ohhhho",
-      "ohhhho##kw######kw##ohhhho",
-      "oddddo##kk######kk##oddddo",
-      "ohhhho##kk######kk##ohhhho",
-      "oddddo##############oddddo",
-      ".oooo################oooo.",
-      "...o###m##########m###o...",
-      "...o###mmmmmmmmmmmm###o...",
-      "...o####mmmmmmmmmm####o...",
-      "....o####mmmttmmm####o....",
-      "....o#####mttttm#####o....",
-      ".....o##############o.....",
-      "......o############o......",
-      ".......oo########oo.......",
-      ".........oooooooo........."
+      '.....########.....',
+      '....##########....',
+      '...###k####k###...',
+      '...###k####k###...',
+      '.hh############hh.',
+      '.hh############hh.',
+      '....##########....',
+      '.....########.....',
     ],
-    // the smile is part of the map; talking opens it further down
-    mouth: { cx: 130, y: 160, shapes: [[0, 0], [40, 10], [60, 10], [60, 20]], color: '#3a3b45' },
+    // closed: a thin smile bar; talking opens it downwards
+    mouth: { cx: 90, y: 52, shapes: [[30, 6], [30, 10], [30, 14], [30, 18]], color: '#3a3b45' },
   },
   claude: {
     name: 'Claude Code', cell: [10, 20],

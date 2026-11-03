@@ -11,12 +11,15 @@ and a finished job wakes the conversation.
 
 ```sh
 uv sync
-export HF_TOKEN=hf_...                     # sent as a bearer token to the voice endpoint
-uv run voice-agent --url wss://<hf-voice endpoint>/v1/realtime
+export HF_TOKEN=hf_...                     # your HF token; the load balancer checks it
+export HF_VOICE_URL=https://<hosted HF-voice load balancer>   # ask in #voice-agent
+uv run voice-agent
 ```
 
-`--no-window` opens the face in your browser instead of the floating window. `--rate` sets the PCM16
-sample rate of the endpoint (default 16000).
+The app asks the load balancer for a session (`POST /session`, waiting in its queue if it's full) and
+connects to the compute URL it returns. A `ws://…/v1/realtime` URL (e.g. a local `speech-to-speech serve`)
+is dialled directly. `--no-window` opens the face in your browser instead of the floating window.
+Audio is PCM16 mono at 24 kHz (`--rate`).
 
 ## Layout
 

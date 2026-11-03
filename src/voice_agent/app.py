@@ -1,6 +1,6 @@
 """Entry point: voice session + face window + tools, wired together.
 
-    voice-agent --url wss://<hf-voice endpoint>/v1/realtime      (token from $HF_TOKEN)
+    voice-agent --url https://<hf-voice load balancer>      (token from $HF_TOKEN)
 """
 
 import argparse
@@ -35,7 +35,8 @@ class App:
         self.rate = rate
         self.speaker = None
         self.current_job: str | None = None
-        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS, self._play, self._on_voice_event)
+        self._announced: set[str] = set()  # event ids already queued for speech
+        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS, self._play, self._on_voice_event, rate)
         self._add_display_tools()
         self.jobs = self._add_job_tools()
 
@@ -93,8 +94,7 @@ class App:
         async def start_agent(agent: str, task: str, cwd: str | None = None) -> dict:
             result = await jobs.start_agent(agent, task, cwd=cwd)
             self.current_job = result.get("job_id", self.current_job)
-            await self.face.send(type="identity", who=agent)
-            return result
+            return result  # the face morphs on the job_started event
 
         def pick(jid):
             return jid or self.current_job
@@ -112,12 +112,23 @@ class App:
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
         return jobs
 
+    SPOKEN = {"job_done": "finished", "job_failed": "failed", "job_waiting": "needs your input"}
+
+    async def _announce(self, ev: dict) -> None:
+        """Queue a job event for speech once; acknowledge it to the job manager when delivered."""
+        eid = ev.get("event_id")
+        if ev.get("type") not in self.SPOKEN or eid in self._announced:
+            return
+        self._announced.add(eid)
+        text = f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {self.SPOKEN[ev['type']]}: {ev.get('message', '')}"
+        await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None)
+
     async def _forward_job_events(self) -> None:
         while True:
             ev = await self.jobs.events.get()
-            if ev.get("type") in ("job_done", "job_failed", "job_waiting"):
-                state = {"job_done": "finished", "job_failed": "failed", "job_waiting": "needs your input"}[ev["type"]]
-                await self.session.notify(f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {state}: {ev.get('message', '')}")
+            if ev.get("type") == "job_started":
+                await self.face.send(type="identity", who=ev.get("agent", "hf"))
+            await self._announce(ev)
 
     # --- run -------------------------------------------------------------
     async def run(self, ready: threading.Event | None = None) -> None:
@@ -133,6 +144,11 @@ class App:
             tasks.append(asyncio.create_task(self._forward_job_events()))
         try:
             while True:  # keep the conversation alive across disconnects; jobs keep running
+                if self.jobs is not None:  # results not yet delivered, including ones from before a drop
+                    self.session.pending_notes.clear()
+                    self._announced.clear()
+                    for ev in self.jobs.pending_notifications():
+                        await self._announce(ev)
                 try:
                     await self.session.run()
                 except Exception as e:
@@ -141,12 +157,16 @@ class App:
         finally:
             for t in tasks:
                 t.cancel()
+            if self.jobs is not None:
+                await self.jobs.close()
+            await self.face.stop()
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Local voice agent for coding agents.")
-    p.add_argument("--url", default=os.environ.get("HF_VOICE_URL"), help="Realtime endpoint (or $HF_VOICE_URL)")
-    p.add_argument("--rate", type=int, default=16000, help="PCM16 sample rate of the endpoint")
+    p.add_argument("--url", default=os.environ.get("HF_VOICE_URL"),
+                   help="hosted HF-voice load balancer (https://…) or a direct ws(s)://…/v1/realtime URL; or $HF_VOICE_URL")
+    p.add_argument("--rate", type=int, default=24000, help="PCM16 sample rate (the Realtime default is 24 kHz)")
     p.add_argument("--port", type=int, default=8770, help="local port for the face page")
     p.add_argument("--no-window", action="store_true", help="open the face in the browser instead of a floating window")
     a = p.parse_args()
