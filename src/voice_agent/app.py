@@ -5,6 +5,7 @@
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import threading
@@ -25,6 +26,8 @@ Keep spoken answers short: one or two sentences. Tools return at once; jobs keep
 When asked how a job is going, call get_status and summarise it in plain words.
 Messages marked [background event] come from the system, not the user: tell the user briefly what happened.
 When a job is done, say where the result is and use display to show a link, or open_artifact to open it.
+When a job needs permission, say what it wants to do and ask the user to click Allow or Deny in the bubble;
+you cannot answer permission requests yourself.
 Ask before stopping a job."""
 
 AGENTS = ["claude", "codex", "opencode"]
@@ -32,7 +35,7 @@ AGENTS = ["claude", "codex", "opencode"]
 
 class App:
     def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None):
-        self.face = FaceServer(port=port)
+        self.face = FaceServer(port=port, on_answer=self._answer)
         self.tools = Tools()
         self.rate = rate
         self.speaker = None
@@ -116,6 +119,25 @@ class App:
         return jobs
 
     SPOKEN = {"job_done": "finished", "job_failed": "failed", "job_waiting": "needs your input"}
+    # Allow / Deny in each backend's native schema (see docs/jobs.md)
+    ANSWERS = {"claude": ({"decision": "allow"}, {"decision": "deny"}),
+               "codex": ({"decision": "accept"}, {"decision": "decline"}),
+               "opencode": ({"reply": "once"}, {"reply": "reject"})}
+
+    async def _answer(self, job_id: str, request_id: str, allow: bool) -> None:
+        """Only the user's click answers a permission request, never the voice model."""
+        agent = (await self.jobs.get_status(job_id)).get("agent", "claude")
+        yes, no = self.ANSWERS.get(agent, self.ANSWERS["claude"])
+        await self.jobs.respond_to_request(job_id, request_id, yes if allow else no)
+        await self.face.send(type="bubble", text="Allowed." if allow else "Denied.", links=[])
+
+    async def _ask(self, ev: dict) -> None:
+        req = ev.get("request") or {}
+        if req.get("method") != "permission":
+            return
+        detail = json.dumps(req.get("input", ""))[:160] if req.get("input") else ""
+        await self.face.send(type="bubble", text=f"{ev.get('message', 'Allow?')} {detail}".strip(), links=[],
+                             ask={"job_id": ev["job_id"], "request_id": req["id"]})
 
     async def _announce(self, ev: dict) -> None:
         """Queue a job event for speech once; acknowledge it to the job manager when delivered."""
@@ -124,13 +146,17 @@ class App:
             return
         self._announced.add(eid)
         text = f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {self.SPOKEN[ev['type']]}: {ev.get('message', '')}"
-        await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None)
+        pending = lambda: any(p.get("event_id") == eid for p in self.jobs.pending_notifications())
+        await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None,
+                                  still_relevant=pending if eid else (lambda: True))
 
     async def _forward_job_events(self) -> None:
         while True:
             ev = await self.jobs.events.get()
             if ev.get("type") == "job_started":
                 await self.face.send(type="identity", who=ev.get("agent", "hf"))
+            if ev.get("type") == "job_waiting":
+                await self._ask(ev)
             await self._announce(ev)
 
     # --- run -------------------------------------------------------------

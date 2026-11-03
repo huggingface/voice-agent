@@ -38,7 +38,7 @@ class RealtimeSession:
         self.ws: aiohttp.ClientWebSocketResponse | None = None
         self.user_speaking = False
         self.responding = False
-        self.pending_notes: deque[tuple[str, Callable[[], None] | None]] = deque()  # waiting for a quiet moment
+        self.pending_notes: deque[tuple] = deque()  # (text, on_delivered, still_relevant), waiting for a quiet moment
         self.tool_outputs_waiting = 0  # tool results sent but not yet answered with response.create
         self._tasks: set[asyncio.Task] = set()
 
@@ -94,13 +94,15 @@ class RealtimeSession:
     async def send_audio(self, pcm16: bytes) -> None:
         await self.send({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm16).decode()})
 
-    async def notify(self, text: str, on_delivered: Callable[[], None] | None = None) -> None:
+    async def notify(self, text: str, on_delivered: Callable[[], None] | None = None,
+                     still_relevant: Callable[[], bool] = lambda: True) -> None:
         """Tell the model about something that happened (e.g. a job finished) and let it speak.
 
         Waits until the user is not talking and no answer is playing, so it never cuts anyone off.
-        on_delivered runs once the note has been handed to the model.
+        on_delivered runs once the note has been handed to the model; a note whose still_relevant()
+        is False by then (e.g. a permission question the user already answered) is dropped.
         """
-        self.pending_notes.append((text, on_delivered))
+        self.pending_notes.append((text, on_delivered, still_relevant))
         await self._flush()
 
     async def handle(self, ev: dict) -> None:
@@ -142,7 +144,9 @@ class RealtimeSession:
         if self.user_speaking or self.responding or self.ws is None:
             return
         while self.pending_notes:
-            note, on_delivered = self.pending_notes.popleft()
+            note, on_delivered, still_relevant = self.pending_notes.popleft()
+            if not still_relevant():
+                continue
             await self.send({"type": "conversation.item.create", "item": {
                 "type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": f"[background event, not said by the user] {note}"}]}})

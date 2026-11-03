@@ -5,15 +5,18 @@ Messages to the page (JSON):
   {"type": "voice", "state": "listening" | "speaking" | "idle"}
   {"type": "level", "value": 0..1}                       mouth follows real playback
   {"type": "said", "text": "..."}                        append to the bubble
-  {"type": "bubble", "text": "...", "links": [{"title", "url"}]}   replace the bubble
+  {"type": "bubble", "text": "...", "links": [{"title", "url"}], "ask": {"job_id", "request_id"}}
+                                                         replace the bubble; "ask" adds Allow / Deny buttons
 Messages from the page:
   {"type": "open", "url": "..."}                          a link in the bubble was clicked
+  {"type": "answer", "job_id", "request_id", "allow"}     the user clicked Allow or Deny
 """
 
 import json
 import logging
 import webbrowser
 from pathlib import Path
+from typing import Awaitable, Callable
 
 from aiohttp import WSMsgType, web
 
@@ -22,8 +25,9 @@ STATIC = Path(__file__).parent / "face"
 
 
 class FaceServer:
-    def __init__(self, host: str = "127.0.0.1", port: int = 8770):
-        self.host, self.port = host, port
+    def __init__(self, host: str = "127.0.0.1", port: int = 8770,
+                 on_answer: Callable[[str, str, bool], Awaitable[None]] | None = None):
+        self.host, self.port, self.on_answer = host, port, on_answer
         self.clients: set[web.WebSocketResponse] = set()
         self.last: dict[str, dict] = {}  # latest message per type, replayed to a page that (re)connects
         self.app = web.Application()
@@ -66,5 +70,7 @@ class FaceServer:
                 msg = json.loads(m.data)
                 if msg.get("type") == "open" and msg.get("url"):
                     webbrowser.open(msg["url"])
+                elif msg.get("type") == "answer" and self.on_answer:
+                    await self.on_answer(msg["job_id"], msg["request_id"], bool(msg.get("allow")))
         self.clients.discard(ws)
         return ws

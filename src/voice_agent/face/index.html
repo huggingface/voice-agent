@@ -24,6 +24,8 @@
   .who { font-weight: 600; font-size: 12px; margin-bottom: 3px; }
   .links { display: flex; flex-wrap: wrap; gap: 6px; }
   .links:not(:empty) { margin-top: 8px; }
+  .links button { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid #000; border-radius: 4px; background: #fff; cursor: pointer; }
+  .links button.yes { background: var(--ink); color: #fff; }
   .links a {
     padding: 3px 8px; border: 1px solid #000; border-radius: 4px; background: #fff;
     font: 12px ui-monospace, Menlo, monospace; color: #0b57d0; text-decoration: none; cursor: pointer;
@@ -113,8 +115,8 @@
 
   // --- bubble ------------------------------------------------------------
   const bubble = document.getElementById('bubble'), textEl = document.getElementById('text'), linksEl = document.getElementById('links')
-  let hideTimer, raw = ''
-  function showBubble(text, links = [], append = false) {
+  let hideTimer, raw = '', pendingAsk = null  // a permission question stays until it is answered
+  function showBubble(text, links = [], append = false, ask = null) {
     clearTimeout(hideTimer)
     document.getElementById('who').textContent = CHARS[key].name
     raw = append ? raw + text : text
@@ -126,6 +128,13 @@
         a.textContent = '↗ ' + (l.title || l.url)
         a.onclick = () => send({ type: 'open', url: l.url })
         linksEl.append(a)
+      }
+      if (ask) pendingAsk = ask
+      if (pendingAsk) for (const [label, allow] of [['Allow', true], ['Deny', false]]) {
+        const b = document.createElement('button')
+        b.textContent = label; if (allow) b.className = 'yes'
+        b.onclick = () => { send({ type: 'answer', job_id: pendingAsk.job_id, request_id: pendingAsk.request_id, allow }); pendingAsk = null; linksEl.innerHTML = '' }
+        linksEl.append(b)
       }
     }
     bubble.hidden = !textEl.textContent && !linksEl.children.length
@@ -148,7 +157,7 @@
       if (voice === 'idle') { setMouth(0); hideLater() }
     } else if (msg.type === 'level') setMouth(LEVELS.filter(t => msg.value >= t).length)
     else if (msg.type === 'said') { showBubble(msg.text, [], !newTurn); newTurn = false }
-    else if (msg.type === 'bubble') { showBubble(msg.text, msg.links); newTurn = true }
+    else if (msg.type === 'bubble') { showBubble(msg.text, msg.links, false, msg.ask); newTurn = true }
   }
   function connect() {
     ws = new WebSocket(`ws://${location.host}/ws`)
