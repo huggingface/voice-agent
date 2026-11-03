@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Voice Agent</title>
+<style>
+  :root { --tip: #ffffe1; --ink: #1d1d1f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  body {
+    font: 13px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--ink);
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; padding: 8px 12px;
+  }
+  .bubble {
+    position: relative; max-width: 300px; margin: 0 24px 12px 0;
+    background: var(--tip); border: 1px solid #000; border-radius: 8px; padding: 9px 11px;
+    box-shadow: 2px 3px 0 rgba(0,0,0,.18);
+  }
+  .bubble[hidden] { display: none; }
+  .bubble::after { /* tail pointing down to the mouth */
+    content: ""; position: absolute; right: 52px; bottom: -11px; width: 16px; height: 11px;
+    background: var(--tip); border-right: 1px solid #000; border-bottom: 1px solid #000; transform: skewX(-35deg);
+  }
+  .who { font-weight: 600; font-size: 12px; margin-bottom: 3px; }
+  .links { display: flex; flex-wrap: wrap; gap: 6px; }
+  .links:not(:empty) { margin-top: 8px; }
+  .links a {
+    padding: 3px 8px; border: 1px solid #000; border-radius: 4px; background: #fff;
+    font: 12px ui-monospace, Menlo, monospace; color: #0b57d0; text-decoration: none; cursor: pointer;
+  }
+  svg.mascot { width: 170px; height: 150px; overflow: visible; cursor: grab; }
+  .speaking .bodyg { animation: bob .28s steps(2) infinite alternate; }
+  .idle .bodyg, .listening .bodyg { animation: breathe 2.8s steps(2) infinite; }
+  @keyframes bob { to { transform: translateY(-4px); } }
+  @keyframes breathe { 50% { transform: translateY(-2px); } }
+  .bodyg { filter: drop-shadow(3px 4px 0 rgba(0,0,0,.22)); }
+</style>
+</head>
+<body>
+  <div class="bubble" id="bubble" hidden>
+    <div class="who" id="who"></div>
+    <div id="text"></div>
+    <div class="links" id="links"></div>
+  </div>
+  <svg class="mascot idle" id="mascot" shape-rendering="crispEdges"><g class="bodyg" id="body"></g></svg>
+
+<script src="characters.js"></script>
+<script>
+  const NS = 'http://www.w3.org/2000/svg'
+  const svg = document.getElementById('mascot'), bodyG = document.getElementById('body')
+  const W = 260, H = 210  // shared box every character is centred in (bottom aligned)
+  svg.setAttribute('viewBox', `-10 -10 ${W + 20} ${H + 20}`)
+
+  function cellsOf(c) {
+    const [cw, ch] = c.cell, cols = c.map[0].length, rows = c.map.length
+    const ox = (W - cols * cw) / 2, oy = H - rows * ch, out = []
+    c.map.forEach((row, y) => [...row].forEach((k, x) => {
+      if (k !== '.') out.push({ x: ox + x * cw, y: oy + y * ch, w: cw, h: ch, fill: c.pal[k] })
+    }))
+    return { cells: out, ox, oy }
+  }
+  function setRect(r, c) {
+    r.setAttribute('x', c.x); r.setAttribute('y', c.y); r.setAttribute('width', c.w); r.setAttribute('height', c.h)
+    r.setAttribute('fill', c.fill); r.setAttribute('opacity', c.o ?? 1)
+  }
+
+  let key = 'hf', rects = [], mouthG
+  function render(cells) {
+    bodyG.innerHTML = ''
+    rects = cells.map(c => { const r = document.createElementNS(NS, 'rect'); bodyG.append(r); setRect(r, c); return r })
+    mouthG = document.createElementNS(NS, 'g'); bodyG.append(mouthG)
+  }
+  let mouthLevel = -1
+  function setMouth(level) {
+    if (level === mouthLevel || !mouthG) return
+    mouthLevel = level
+    mouthG.innerHTML = ''
+    const c = CHARS[key], m = c.mouth, { ox, oy } = cellsOf(c), [w, h] = m.shapes[level]
+    if (!w) return
+    const r = document.createElementNS(NS, 'rect')
+    setRect(r, { x: ox + m.cx - w / 2, y: m.anchor === 'bottom' ? oy + m.y - h : oy + m.y, w, h, fill: m.color })
+    mouthG.append(r)
+  }
+
+  // --- morph: every target pixel flies in from the nearest source pixel ----
+  // 6 steps of 100 ms, no easing; colours switch at the halfway step.
+  const sleep = ms => new Promise(r => setTimeout(r, ms))
+  let morphing = Promise.resolve()
+  function morph(to) {
+    morphing = morphing.then(() => doMorph(to))
+    return morphing
+  }
+  async function doMorph(to) {
+    if (to === key || !CHARS[to]) return
+    const from = cellsOf(CHARS[key]).cells, dst = cellsOf(CHARS[to]).cells
+    const nearest = (p, list) => list.reduce((b, q) => ((q.x - p.x) ** 2 + (q.y - p.y) ** 2 < (b.x - p.x) ** 2 + (b.y - p.y) ** 2 ? q : b))
+    const pairs = dst.map(d => [nearest(d, from), d])
+    const used = new Set(pairs.map(p => p[0]))
+    for (const s of from) if (!used.has(s)) pairs.push([s, { ...nearest(s, dst), o: 0 }])
+    key = to
+    render(pairs.map(p => p[0]))
+    for (let i = 1; i <= 6; i++) {
+      const t = i / 6
+      pairs.forEach(([s, d], j) => setRect(rects[j], {
+        x: s.x + (d.x - s.x) * t, y: s.y + (d.y - s.y) * t, w: s.w + (d.w - s.w) * t, h: s.h + (d.h - s.h) * t,
+        fill: t >= 0.5 ? d.fill : s.fill, o: t === 1 ? (d.o ?? 1) : 1,
+      }))
+      await sleep(100)
+    }
+    render(cellsOf(CHARS[to]).cells); mouthLevel = -1; setMouth(0)
+    document.getElementById('who').textContent = CHARS[to].name
+  }
+
+  // --- bubble ------------------------------------------------------------
+  const bubble = document.getElementById('bubble'), textEl = document.getElementById('text'), linksEl = document.getElementById('links')
+  let hideTimer
+  function showBubble(text, links = [], append = false) {
+    clearTimeout(hideTimer)
+    document.getElementById('who').textContent = CHARS[key].name
+    textEl.textContent = append ? textEl.textContent + text : text
+    if (!append) {
+      linksEl.innerHTML = ''
+      for (const l of links) {
+        const a = document.createElement('a')
+        a.textContent = '↗ ' + (l.title || l.url)
+        a.onclick = () => send({ type: 'open', url: l.url })
+        linksEl.append(a)
+      }
+    }
+    bubble.hidden = !textEl.textContent && !linksEl.children.length
+  }
+  function hideLater() {  // spoken lines fade after a while; bubbles with links stay
+    clearTimeout(hideTimer)
+    if (!linksEl.children.length) hideTimer = setTimeout(() => { bubble.hidden = true }, 8000)
+  }
+
+  // --- state from the local service -------------------------------------
+  let ws, voice = 'idle', newTurn = true
+  function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)) }
+  const LEVELS = [0.03, 0.12, 0.3]  // playback loudness thresholds for mouth shapes 1..3
+  function onMessage(msg) {
+    if (msg.type === 'identity') morph(msg.who)
+    else if (msg.type === 'voice') {
+      voice = msg.state
+      svg.setAttribute('class', 'mascot ' + voice)
+      if (voice === 'speaking') newTurn = true
+      if (voice === 'idle') { setMouth(0); hideLater() }
+    } else if (msg.type === 'level') setMouth(LEVELS.filter(t => msg.value >= t).length)
+    else if (msg.type === 'said') { showBubble(msg.text, [], !newTurn); newTurn = false }
+    else if (msg.type === 'bubble') { showBubble(msg.text, msg.links); newTurn = true }
+  }
+  function connect() {
+    ws = new WebSocket(`ws://${location.host}/ws`)
+    ws.onmessage = e => onMessage(JSON.parse(e.data))
+    ws.onclose = () => setTimeout(connect, 1000)
+  }
+
+  render(cellsOf(CHARS.hf).cells); setMouth(0)
+  connect()
+</script>
+</body>
+</html>

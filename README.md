@@ -1,0 +1,49 @@
+# voice-agent
+
+A local voice agent that starts and looks after coding agents (Claude Code, Codex, OpenCode).
+You talk to a small pixel mascot on your desktop. It starts a coding job, answers "how is it going?"
+while the job runs, passes on follow-ups, and tells you when the job is done, with a link in its bubble.
+
+Status: work in progress. Design notes: one voice conversation stays open, coding jobs run in the background,
+and a finished job wakes the conversation.
+
+## Run
+
+```sh
+uv sync
+export HF_TOKEN=hf_...                     # sent as a bearer token to the voice endpoint
+uv run voice-agent --url wss://<hf-voice endpoint>/v1/realtime
+```
+
+`--no-window` opens the face in your browser instead of the floating window. `--rate` sets the PCM16
+sample rate of the endpoint (default 16000).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `src/voice_agent/app.py` | entry point: wires the voice session, tools, jobs and face together |
+| `src/voice_agent/realtime.py` | client for the OpenAI-Realtime-compatible HF-voice endpoint |
+| `src/voice_agent/audio.py` | microphone and speaker (PCM16, sounddevice) |
+| `src/voice_agent/tools.py` | tool registry the voice model calls |
+| `src/voice_agent/face_server.py`, `face/` | local page with the mascot and bubble, fed over a websocket |
+| `src/voice_agent/jobs/` | session manager and coding-agent adapters (separate PR) |
+
+## Contracts
+
+**Tools** (all return at once): `start_agent(agent, task, cwd?)`, `get_status(job_id?)`,
+`send_followup(text, job_id?)`, `stop_agent(job_id?)`, `display(text, links?)`, `open_artifact(target)`.
+`job_id` defaults to the current job, so the model never has to invent one.
+
+**Jobs** (`voice_agent.jobs.JobManager`): async `start_agent`, `get_status`, `send_followup`, `stop_agent`, and
+`manager.events`, an `asyncio.Queue` of dicts `{type, job_id, agent, state, message}` with
+`type` one of `job_started`, `job_progress`, `job_waiting`, `job_done`, `job_failed`.
+`job_waiting`, `job_done` and `job_failed` are spoken once the user is not talking.
+
+**Face** (websocket `/ws`): see the docstring in `face_server.py`.
+
+## Test
+
+```sh
+uv run pytest
+```
