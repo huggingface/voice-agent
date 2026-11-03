@@ -44,7 +44,8 @@ class App:
                  echo_cancellation: bool = True):
         self.echo_cancellation = echo_cancellation
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
-        self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, upload_dir=self.inbox)
+        self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
+                               upload_dir=self.inbox)
         self.loop: asyncio.AbstractEventLoop | None = None
         self.tools = Tools()
         self.rate = rate
@@ -99,8 +100,7 @@ class App:
 
         async def screenshot(region: bool = False) -> dict:
             result = await take_screenshot(region)
-            await self.face.send(type="bubble", text="Screenshot taken.",
-                                 links=[{"title": os.path.basename(p), "url": "file://" + p} for p in result["paths"]])
+            await self.face.send(type="attached", paths=result["paths"], kind="shot")
             return result
 
         self.tools.add("take_screenshot", "Take a screenshot (or let the user pick a region) and return the PNG's path, "
@@ -118,6 +118,11 @@ class App:
             parts.append(f"(could not attach {r['path']}: {r['reason']})")
         if parts:
             await self.session.notify("\n".join(parts), from_user=True)
+        if files["paths"]:
+            await self.face.send(type="attached", paths=files["paths"], kind="file")
+
+    async def _forget(self, path: str) -> None:
+        await self.session.notify(f"The user removed {path} from the context: don't use it any more.", from_user=True)
 
     def _add_job_tools(self, jobs=None):
         if jobs is None:

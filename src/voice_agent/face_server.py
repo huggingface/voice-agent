@@ -8,10 +8,12 @@ Messages to the page (JSON):
   {"type": "bubble", "text": "...", "links": [{"title", "url"}], "ask": {"job_id", "request_id"}}
                                                          replace the bubble; "ask" adds Allow / Deny buttons
   {"type": "files", "paths": [...]}                      files dropped on the window (native paths)
+  {"type": "attached", "paths": [...], "kind": "file"|"shot"}   handed to the agent: swallow + context tray
 Messages from the page:
   {"type": "open", "url": "..."}                          a link in the bubble was clicked
   {"type": "answer", "job_id", "request_id", "allow"}     the user clicked Allow or Deny
   {"type": "user", "text": "...", "paths": [...]}          the user typed or pasted text, with dropped files
+  {"type": "forget", "path": "..."}                       the user removed a file from the context tray
 POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
 """
 
@@ -31,8 +33,9 @@ class FaceServer:
     def __init__(self, host: str = "127.0.0.1", port: int = 8770,
                  on_answer: Callable[[str, str, bool], Awaitable[None]] | None = None,
                  on_user: Callable[[str, list[str]], Awaitable[None]] | None = None,
+                 on_forget: Callable[[str], Awaitable[None]] | None = None,
                  upload_dir: Path | None = None):
-        self.host, self.port, self.on_answer, self.on_user = host, port, on_answer, on_user
+        self.host, self.port, self.on_answer, self.on_user, self.on_forget = host, port, on_answer, on_user, on_forget
         self.upload_dir = upload_dir
         self.clients: set[web.WebSocketResponse] = set()
         self.last: dict[str, dict] = {}  # latest message per type, replayed to a page that (re)connects
@@ -81,6 +84,8 @@ class FaceServer:
                     await self.on_answer(msg["job_id"], msg["request_id"], bool(msg.get("allow")))
                 elif msg.get("type") == "user" and self.on_user:
                     await self.on_user(str(msg.get("text", "")), [str(p) for p in msg.get("paths", [])])
+                elif msg.get("type") == "forget" and self.on_forget and msg.get("path"):
+                    await self.on_forget(str(msg["path"]))
         self.clients.discard(ws)
         return ws
 
