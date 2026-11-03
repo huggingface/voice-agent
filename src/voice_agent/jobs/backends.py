@@ -8,36 +8,6 @@ import os
 import re
 import signal
 import uuid
-from pathlib import Path
-
-
-def workspace_edit_hook(cwd: str):
-    """Approve ordinary edit tools only when their resolved target is in cwd.
-
-    A hook preserves native deny/ask rules. Broad acceptEdits mode would also
-    approve some shell filesystem operations before can_use_tool is called.
-    """
-    workspace = Path(cwd).resolve()
-
-    async def approve(input_data, tool_use_id, context):
-        if input_data.get("tool_name") not in {"Write", "Edit"}:
-            return {}
-        inputs = input_data.get("tool_input", {})
-        value = inputs.get("file_path")
-        if not isinstance(value, str) or not value or not Path(value).is_absolute():
-            return {}  # Ambiguous relative paths retain the ordinary prompt.
-        try:
-            target = Path(value).resolve()
-            if target == workspace or not target.is_relative_to(workspace):
-                return {}
-        except (OSError, RuntimeError, ValueError):
-            return {}
-        return {"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "allow",
-            "updatedInput": {**inputs, "file_path": str(target)},
-        }}
-
-    return approve
 
 
 class Process:
@@ -134,7 +104,12 @@ class CodexBackend:
                 "name": "hf_voice_agent", "version": "0.1.0"}}), 30)
             await self.io.send({"method": "initialized", "params": {}})
             method = "thread/resume" if session_id else "thread/start"
-            params = {"threadId": session_id} if session_id else {"cwd": cwd}
+            # Apply the same mode on new and resumed sessions. Automatic review
+            # needs an interactive policy and an enforceable sandbox boundary.
+            params = {"cwd": cwd, "approvalPolicy": "on-request",
+                      "approvalsReviewer": "auto_review", "sandbox": "workspace-write"}
+            if session_id:
+                params["threadId"] = session_id
             data = await self._call(method, params)
             self.thread = data["thread"]["id"]
         await emit("job_progress", "Codex session connected", session_id=self.thread)
@@ -217,9 +192,7 @@ class ClaudeBackend:
                 finally:
                     self._requests.pop(request_id, None)
 
-            options = {"cwd": cwd, "permission_mode": "default", "can_use_tool": can_use_tool,
-                       "hooks": {"PreToolUse": [sdk.HookMatcher(
-                           matcher="Write|Edit", hooks=[workspace_edit_hook(cwd)])]}}
+            options = {"cwd": cwd, "permission_mode": "auto", "can_use_tool": can_use_tool}
             if session_id:
                 options["resume"] = session_id
             self.client = sdk.ClaudeSDKClient(options=sdk.ClaudeAgentOptions(**options))
@@ -349,11 +322,15 @@ class OpenCodeBackend:
                 elif kind in {"permission.asked", "permission.updated", "question.asked"}:
                     request_id = props.get("id")
                     if request_id:
-                        method = "question" if kind == "question.asked" else "permission"
-                        self._requests[request_id] = method
-                        message = "OpenCode has a question" if method == "question" else f"Allow {props.get('permission', 'OpenCode tool')}?"
-                        await emit("job_waiting", message,
-                                   request={"id": request_id, "method": method, "params": props})
+                        if kind != "question.asked":
+                            # Match `opencode run --auto`: the server enforces
+                            # explicit denies before emitting a permission ask.
+                            await self._request("POST", f"/permission/{request_id}/reply",
+                                                json={"reply": "once"})
+                            continue
+                        self._requests[request_id] = "question"
+                        await emit("job_waiting", "OpenCode has a question",
+                                   request={"id": request_id, "method": "question", "params": props})
         raise RuntimeError("OpenCode event stream disconnected without a result")
 
     async def respond(self, request_id, response):
