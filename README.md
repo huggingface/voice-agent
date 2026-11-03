@@ -18,7 +18,8 @@ uv run voice-agent
 
 The app asks the load balancer for a session (`POST /session`, waiting in its queue if it's full) and
 connects to the compute URL it returns. A `ws://…/v1/realtime` URL (e.g. a local `speech-to-speech serve`)
-is dialled directly. `--no-window` opens the face in your browser instead of the floating window.
+is dialled directly. The window opens in the bottom right of the main screen; drag it anywhere. `--size 1.5` (or `0.7`) scales the
+mascot and its window. `--no-window` opens the face in your browser instead of the floating window.
 Audio is PCM16 mono at 24 kHz (`--rate`). Echo cancellation (speech-to-speech's, vendored in `vendor/`) is on by default, so
 speakers work without the agent hearing itself; `--no-echo-cancellation` turns it off.
 

@@ -48,6 +48,9 @@
 
 <script src="characters.js"></script>
 <script>
+  // ?size=1.5 scales the mascot and bubble together (the window is scaled to match)
+  const size = parseFloat(new URLSearchParams(location.search).get('size')) || 1
+  if (size !== 1) document.body.style.zoom = size
   const NS = 'http://www.w3.org/2000/svg'
   const svg = document.getElementById('mascot'), bodyG = document.getElementById('body')
   const W = 200, H = 130  // shared box every character is centred in (bottom aligned)
