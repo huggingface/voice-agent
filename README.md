@@ -19,7 +19,8 @@ uv run voice-agent
 The app asks the load balancer for a session (`POST /session`, waiting in its queue if it's full) and
 connects to the compute URL it returns. A `ws://…/v1/realtime` URL (e.g. a local `speech-to-speech serve`)
 is dialled directly. `--no-window` opens the face in your browser instead of the floating window.
-Audio is PCM16 mono at 24 kHz (`--rate`).
+Audio is PCM16 mono at 24 kHz (`--rate`). Echo cancellation (speech-to-speech's, vendored in `vendor/`) is on by default, so
+speakers work without the agent hearing itself; `--no-echo-cancellation` turns it off.
 
 ## Layout
 
@@ -27,7 +28,7 @@ Audio is PCM16 mono at 24 kHz (`--rate`).
 |---|---|
 | `src/voice_agent/app.py` | entry point: wires the voice session, tools, jobs and face together |
 | `src/voice_agent/realtime.py` | client for the OpenAI-Realtime-compatible HF-voice endpoint |
-| `src/voice_agent/audio.py` | microphone and speaker (PCM16, sounddevice) |
+| `src/voice_agent/audio.py` | microphone and speaker (PCM16, sounddevice) with speech-to-speech's echo canceller (`vendor/`) |
 | `src/voice_agent/tools.py` | tool registry the voice model calls |
 | `src/voice_agent/face_server.py`, `face/` | local page with the mascot and bubble, fed over a websocket |
 | `src/voice_agent/jobs/` | session manager and coding-agent adapters (separate PR) |

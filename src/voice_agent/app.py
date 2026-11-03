@@ -34,11 +34,13 @@ AGENTS = ["claude", "codex", "opencode"]
 
 
 class App:
-    def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None):
+    def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None,
+                 echo_cancellation: bool = True):
+        self.echo_cancellation = echo_cancellation
         self.face = FaceServer(port=port, on_answer=self._answer)
         self.tools = Tools()
         self.rate = rate
-        self.speaker = None
+        self.audio = None
         self.current_job: str | None = None
         self._announced: set[str] = set()  # event ids already queued for speech
         self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS, self._play, self._on_voice_event, rate)
@@ -47,12 +49,12 @@ class App:
 
     # --- face ------------------------------------------------------------
     def _play(self, pcm: bytes) -> None:
-        if self.speaker:
-            self.speaker.play(pcm)
+        if self.audio:
+            self.audio.play(pcm)
 
     def _on_voice_event(self, kind: str, data) -> None:
-        if kind == "barge_in" and self.speaker:
-            self.speaker.clear()
+        if kind == "barge_in" and self.audio:
+            self.audio.clear()
         msg = {"listening": dict(type="voice", state="listening"), "speaking": dict(type="voice", state="speaking"),
                "idle": dict(type="voice", state="idle"), "said": dict(type="said", text=data)}.get(kind)
         if msg:
@@ -161,14 +163,15 @@ class App:
 
     # --- run -------------------------------------------------------------
     async def run(self, ready: threading.Event | None = None) -> None:
-        from .audio import Speaker, stream_mic
+        from .audio import Audio
 
         await self.face.start()
         await self.face.send(type="identity", who="hf")
         if ready:
             ready.set()
-        self.speaker = Speaker(self.rate, on_level=self._level_sender(asyncio.get_running_loop()))
-        tasks = [asyncio.create_task(stream_mic(self.rate, self.session.send_audio))]
+        self.audio = Audio(self.rate, self.session.send_audio, self._level_sender(asyncio.get_running_loop()),
+                           echo_cancellation=self.echo_cancellation)
+        tasks = [asyncio.create_task(self.audio.run())]
         if self.jobs is not None:
             tasks.append(asyncio.create_task(self._forward_job_events()))
         try:
@@ -206,11 +209,12 @@ def main() -> None:
     p.add_argument("--rate", type=int, default=24000, help="PCM16 sample rate (the Realtime default is 24 kHz)")
     p.add_argument("--port", type=int, default=8770, help="local port for the face page")
     p.add_argument("--no-window", action="store_true", help="open the face in the browser instead of a floating window")
+    p.add_argument("--no-echo-cancellation", action="store_true", help="turn off echo cancellation (use headphones)")
     a = p.parse_args()
     if not a.url:
         p.error("set --url or $HF_VOICE_URL")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
-    app = App(a.url, hf_token(), a.rate, a.port)
+    app = App(a.url, hf_token(), a.rate, a.port, echo_cancellation=not a.no_echo_cancellation)
 
     try:
         import webview
