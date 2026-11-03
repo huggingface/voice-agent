@@ -18,15 +18,7 @@ from .face_server import FaceServer
 from .realtime import RealtimeSession
 from .tools import Tools
 
-try:
-    from .attachments import file_inputs, take_screenshot
-except ImportError:  # until the attachments helper lands: same signatures, minimal behaviour
-    def file_inputs(paths: list[str]) -> dict:
-        ok = [os.path.abspath(p) for p in paths if os.path.exists(p)]
-        return {"paths": ok, "rejected": [{"path": p, "reason": "not found"} for p in paths if not os.path.exists(p)]}
-
-    async def take_screenshot(region: bool = False) -> dict:
-        raise RuntimeError("screenshots need voice_agent.attachments")
+from .attachments import file_inputs, take_screenshot
 
 log = logging.getLogger("voice_agent")
 
