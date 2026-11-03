@@ -248,6 +248,8 @@
       const inp = youBub.querySelector('input')
       inp.addEventListener('keydown', e => {
         e.stopPropagation()
+        // handled keys are consumed, or macOS beeps once the input they were typed into is gone
+        if (e.key === 'Escape' || e.key === 'Enter') e.preventDefault()
         if (e.key === 'Escape') closeYou()
         if (e.key === 'Enter' && inp.value.trim()) sendYou(inp.value.trim())
       })
@@ -275,7 +277,7 @@
   keyBtn.addEventListener('click', () => (youBub ? closeYou() : openYou()))
   addEventListener('keydown', e => {  // "just type": any key opens the bubble with that character
     if (youBub || e.metaKey || e.ctrlKey || e.altKey) return
-    if (e.key === 'Escape') return
+    if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); return }
     if (e.key.length === 1) { e.preventDefault(); openYou(e.key) }
   })
   addEventListener('paste', e => {
