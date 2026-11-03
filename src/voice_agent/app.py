@@ -202,6 +202,15 @@ def hf_token() -> str | None:
     return open(path).read().strip() if os.path.exists(path) else None
 
 
+def bottom_right(webview, w: int, h: int, margin: int = 16, dock: int = 72) -> tuple[int | None, int | None]:
+    """Top-left corner that puts the window in the bottom right of the main screen, clear of the Dock."""
+    try:
+        screen = webview.screens[0]
+        return screen.width - w - margin, screen.height - h - dock
+    except Exception:  # no screen info: let the OS place it
+        return None, None
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Local voice agent for coding agents.")
     p.add_argument("--url", default=os.environ.get("HF_VOICE_URL"),
@@ -209,10 +218,13 @@ def main() -> None:
     p.add_argument("--rate", type=int, default=24000, help="PCM16 sample rate (the Realtime default is 24 kHz)")
     p.add_argument("--port", type=int, default=8770, help="local port for the face page")
     p.add_argument("--no-window", action="store_true", help="open the face in the browser instead of a floating window")
+    p.add_argument("--size", type=float, default=1.0, help="scale of the mascot and its window, e.g. 0.7 or 1.5")
     p.add_argument("--no-echo-cancellation", action="store_true", help="turn off echo cancellation (use headphones)")
     a = p.parse_args()
     if not a.url:
         p.error("set --url or $HF_VOICE_URL")
+    if not 0.3 <= a.size <= 4:
+        p.error("--size must be between 0.3 and 4")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     app = App(a.url, hf_token(), a.rate, a.port, echo_cancellation=not a.no_echo_cancellation)
 
@@ -220,8 +232,9 @@ def main() -> None:
         import webview
     except ImportError:
         webview = None
+    page = f"{app.face.url}?size={a.size:g}"
     if a.no_window or webview is None:
-        threading.Timer(1.0, webbrowser.open, [app.face.url]).start()
+        threading.Timer(1.0, webbrowser.open, [page]).start()
         asyncio.run(app.run())
         return
 
@@ -229,7 +242,9 @@ def main() -> None:
     ready = threading.Event()
     threading.Thread(target=lambda: asyncio.run(app.run(ready)), daemon=True).start()
     ready.wait(10)
-    webview.create_window("Voice Agent", app.face.url, width=340, height=360, frameless=True, easy_drag=True,
+    w, h = round(340 * a.size), round(360 * a.size)
+    x, y = bottom_right(webview, w, h)
+    webview.create_window("Voice Agent", page, width=w, height=h, x=x, y=y, frameless=True, easy_drag=True,
                           on_top=True, transparent=True, background_color="#000000")
     webview.start()
 
