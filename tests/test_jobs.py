@@ -1,12 +1,15 @@
-"""Three offline smoke checks; no model, mic or hosted endpoint is contacted."""
+"""Four offline smoke checks; no model, mic or hosted endpoint is contacted."""
 
 import asyncio
+import json
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock, patch
 import tempfile
 import unittest
 from pathlib import Path
 
 from voice_agent.jobs import JobManager
-from voice_agent.jobs.backends import workspace_edit_hook
+from voice_agent.jobs.backends import ClaudeBackend, CodexBackend, OpenCodeBackend
 
 
 class FakeAgent:
@@ -46,25 +49,75 @@ async def wait_for(manager, kind):
 
 
 class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_workspace_edit_permissions(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder) / "job"
-            root.mkdir()
-            outside = Path(folder) / "job-other"
-            outside.mkdir()
-            (root / "escape").symlink_to(outside, target_is_directory=True)
-            hook = workspace_edit_hook(str(root))
-            for tool in ["Write", "Edit"]:
-                result = await hook({"tool_name": tool, "tool_input": {
-                    "file_path": str(root / "site" / "index.html")}}, None, None)
-                self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "allow")
-            for path in [outside / "index.html", root / "escape" / "index.html",
-                         root / ".." / "job-other" / "index.html", Path("index.html")]:
-                result = await hook({"tool_name": "Write", "tool_input": {
-                    "file_path": str(path)}}, None, None)
-                self.assertEqual(result, {})
-            self.assertEqual(await hook({"tool_name": "Bash", "tool_input": {
-                "file_path": str(root / "index.html"), "command": "touch index.html"}}, None, None), {})
+    async def test_auto_permissions_and_user_questions(self):
+        import claude_agent_sdk as sdk
+
+        events = []
+
+        async def emit(kind, message, **kwargs):
+            events.append((kind, kwargs))
+
+        async def claude_response():
+            yield sdk.ResultMessage("success", 0, 0, False, 1, "claude-session")
+
+        client = Mock(connect=AsyncMock(), query=AsyncMock(),
+                      receive_response=claude_response)
+        claude = ClaudeBackend()
+        with patch.object(sdk, "ClaudeSDKClient", return_value=client) as factory:
+            await claude.run("build", "/workspace", "claude-session", emit)
+        options = factory.call_args.kwargs["options"]
+        self.assertEqual(options.permission_mode, "auto")
+        self.assertEqual(options.resume, "claude-session")
+        # Native ask rules can still reach the host and receive a denial.
+        pending = asyncio.create_task(options.can_use_tool("Bash", {"command": "x"}, None))
+        await asyncio.sleep(0)
+        await claude.respond(events[-1][1]["request"]["id"], {"decision": "deny"})
+        self.assertIsInstance(await pending, sdk.PermissionResultDeny)
+
+        for session_id in [None, "codex-session"]:
+            codex = CodexBackend()
+            codex.io.start = AsyncMock()
+            codex.io.send = AsyncMock()
+            codex.io.read = AsyncMock(side_effect=[
+                {"id": "q2", "method": "item/tool/requestUserInput", "params": {}},
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+            ])
+            codex._call = AsyncMock(side_effect=[{}, {"thread": {"id": "codex-session"}}])
+            await codex.run("build", "/workspace", session_id, emit)
+            method, params = codex._call.call_args.args
+            self.assertEqual(method, "thread/resume" if session_id else "thread/start")
+            self.assertEqual(params["approvalPolicy"], "on-request")
+            self.assertEqual(params["approvalsReviewer"], "auto_review")
+            self.assertEqual(params["sandbox"], "workspace-write")
+            self.assertEqual(events[-1][1]["request"]["method"], "item/tool/requestUserInput")
+
+        opencode = OpenCodeBackend()
+        opencode.session_id = "opencode-session"
+        opencode._request = AsyncMock()
+        events.clear()
+
+        async def lines():
+            for kind, props in [
+                ("session.status", {"status": {"type": "busy"}}),
+                ("permission.asked", {"id": "p1", "permission": "bash"}),
+                ("question.asked", {"id": "q1"}),
+                ("session.status", {"status": {"type": "idle"}}),
+            ]:
+                yield "data: " + json.dumps({"type": kind, "properties": {
+                    "sessionID": opencode.session_id, **props}})
+
+        @asynccontextmanager
+        async def stream(*args, **kwargs):
+            yield Mock(raise_for_status=Mock(), aiter_lines=lines)
+
+        opencode.http = Mock(stream=stream)
+        await opencode.run("build", "/workspace", opencode.session_id, emit)
+        opencode._request.assert_any_await("POST", "/permission/p1/reply", json={"reply": "once"})
+        waiting = [data["request"] for kind, data in events if kind == "job_waiting"]
+        self.assertEqual([(r["id"], r["method"]) for r in waiting], [("q1", "question")])
+        await opencode.respond("q1", {"answers": [["blue"]]})
+        opencode._request.assert_awaited_with("POST", "/question/q1/reply",
+                                            json={"answers": [["blue"]]})
 
     async def test_background_followup_and_reconnect(self):
         with tempfile.TemporaryDirectory() as root:

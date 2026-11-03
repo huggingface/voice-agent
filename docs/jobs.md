@@ -74,16 +74,25 @@ Responses use the native backend's schema:
 - OpenCode permissions: `{"reply": "once"}` or `{"reply": "reject"}` (the native
   `always` choice is also supported). Questions: `{"answers": [["answer"]]}`.
 
-This is a host integration hook; permission answers are not automatically
-derived from arbitrary voice-model output. Ordinary follow-ups cannot resolve
-a pending permission request. Existing CLI permission policies are retained.
+Coding sessions use automatic approvals by default, including after resuming:
 
-For Claude, a `PreToolUse` hook auto-approves `Write` and `Edit` only when the
-absolute file target resolves inside that job's workspace. The resolved path
-is passed back to the tool. Outside paths, symlink escapes and ambiguous relative
-paths fall through to the normal permission flow, as does Bash. Native deny and
-explicit ask rules still apply. The session remains in `default` permission mode;
-it does not enable the broader `acceptEdits` mode's shell filesystem approvals.
+- **Claude:** `permission_mode="auto"` delegates approval to Claude's native
+  automatic reviewer. The former workspace-only Write/Edit hook is removed.
+  Native rules and the `can_use_tool` callback still handle requests that need
+  a person. See [SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions).
+- **Codex:** `thread/start` and `thread/resume` set `approvalPolicy="on-request"`,
+  `approvalsReviewer="auto_review"` and `sandbox="workspace-write"`. The reviewer
+  can approve or deny requests at the sandbox boundary; organization requirements
+  still apply. See [automatic review configuration](https://learn.chatgpt.com/docs/config-file/config-advanced#approval-policies-and-sandbox-modes).
+- **OpenCode:** like `opencode run --auto`, the adapter replies `once` to
+  permission requests. The server enforces explicit deny rules before emitting
+  requests, so those rules stay intact. Questions still go to the user. See
+  [auto mode](https://opencode.ai/docs/permissions/#auto-mode).
+
+Use current coding CLIs that support these modes. Unsupported configurations
+fail through the normal job error path. Requests that still reach `job_waiting`
+require a host response; ordinary follow-ups and voice-model output cannot
+answer them.
 
 ## Persistence and checks
 
@@ -94,7 +103,7 @@ sent to a model automatically. An explicit follow-up resumes the saved session.
 This does not reconnect to old processes or control a PID read from disk.
 Recent-action history starts fresh after restart; the journal retains it.
 
-Four small offline checks cover workspace edit boundaries, background work and
+Four small offline checks cover automatic approvals and question handoff, background work and
 queued follow-ups, notification replay/acknowledgment, stop, request handoff and failure:
 
 ```bash

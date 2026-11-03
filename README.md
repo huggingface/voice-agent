@@ -20,6 +20,10 @@ The HF mascot appears in the bottom right. Say *"Claude Code, make me a personal
 *"how is it going?"* while it works, and click **Allow** / **Deny** if it asks for permission.
 It tells you when the job is done. On macOS, allow microphone access for your terminal the first time.
 
+Coding agents start in auto mode: Claude Code uses native automatic permission review; Codex uses
+automatic review with a workspace-write sandbox; OpenCode approves requests unless a rule denies them.
+Questions and requests that still need your input appear in the bubble. Keep the coding CLIs up to date.
+
 Drop files on the mascot to hand them over (then just say what to do with them). Type or paste anywhere on
 the mascot to write instead of speaking; Enter sends, Shift+Enter adds a line, Esc closes.
 
