@@ -1,0 +1,252 @@
+"""Entry point: voice session + face window + tools, wired together.
+
+    voice-agent --url https://<hf-voice load balancer>      (token from $HF_TOKEN)
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import threading
+import time
+import webbrowser
+
+from .face_server import FaceServer
+from .realtime import RealtimeSession
+from .tools import Tools
+
+log = logging.getLogger("voice_agent")
+
+INSTRUCTIONS = """You are a friendly voice assistant on the user's desktop. You don't write code yourself:
+you start coding agents (Claude Code, Codex, OpenCode) with start_agent and look after them while they work.
+When the user asks for something to be built or changed, call start_agent at once with their request as the task;
+don't ask for details first, the coding agent can ask. Use Claude Code unless the user names another agent.
+Keep spoken answers short: one or two sentences. Tools return at once; jobs keep running in the background.
+When asked how a job is going, call get_status and summarise it in plain words.
+Messages marked [background event] come from the system, not the user: tell the user briefly what happened.
+When a job is done, say where the result is and use display to show a link, or open_artifact to open it.
+When a job needs permission, say what it wants to do and ask the user to click Allow or Deny in the bubble;
+you cannot answer permission requests yourself.
+Ask before stopping a job."""
+
+AGENTS = ["claude", "codex", "opencode"]
+HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
+
+
+class App:
+    def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None,
+                 echo_cancellation: bool = True):
+        self.echo_cancellation = echo_cancellation
+        self.face = FaceServer(port=port, on_answer=self._answer)
+        self.tools = Tools()
+        self.rate = rate
+        self.audio = None
+        self.current_job: str | None = None
+        self._announced: set[str] = set()  # event ids already queued for speech
+        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS, self._play, self._on_voice_event, rate)
+        self._add_display_tools()
+        self.jobs = self._add_job_tools(jobs)
+
+    # --- face ------------------------------------------------------------
+    def _play(self, pcm: bytes) -> None:
+        if self.audio:
+            self.audio.play(pcm)
+
+    def _on_voice_event(self, kind: str, data) -> None:
+        if kind == "barge_in" and self.audio:
+            self.audio.clear()
+        msg = {"listening": dict(type="voice", state="listening"), "speaking": dict(type="voice", state="speaking"),
+               "idle": dict(type="voice", state="idle"), "said": dict(type="said", text=data)}.get(kind)
+        if msg:
+            asyncio.create_task(self.face.send(**msg))
+
+    def _level_sender(self, loop: asyncio.AbstractEventLoop):
+        last = [0.0]
+
+        def send(v: float) -> None:  # runs on the audio thread; at most 25 updates per second
+            now = time.monotonic()
+            if now - last[0] >= 0.04:
+                last[0] = now
+                asyncio.run_coroutine_threadsafe(self.face.send(type="level", value=round(v, 3)), loop)
+        return send
+
+    # --- tools -----------------------------------------------------------
+    def _add_display_tools(self) -> None:
+        async def display(text: str, links: list[dict] | None = None) -> dict:
+            await self.face.send(type="bubble", text=text, links=links or [])
+            return {"shown": True}
+
+        def open_artifact(target: str) -> dict:
+            url = target if "://" in target else "file://" + os.path.abspath(os.path.expanduser(target))
+            webbrowser.open(url)
+            return {"opened": url}
+
+        self.tools.add("display", "Show text and optional links in the speech bubble.", {
+            "type": "object", "required": ["text"], "properties": {
+                "text": {"type": "string"},
+                "links": {"type": "array", "items": {"type": "object", "properties": {
+                    "title": {"type": "string"}, "url": {"type": "string"}}}}}}, display)
+        self.tools.add("open_artifact", "Open a URL or a local file/folder for the user.", {
+            "type": "object", "required": ["target"], "properties": {"target": {"type": "string"}}}, open_artifact)
+
+    def _add_job_tools(self, jobs=None):
+        if jobs is None:
+            try:
+                from .jobs import JobManager
+            except ImportError:
+                log.warning("voice_agent.jobs not available: job tools disabled")
+                return None
+            jobs = JobManager()
+        job_id = {"type": "string", "description": "Optional; defaults to the current job."}
+
+        async def start_agent(agent: str, task: str, cwd: str | None = None) -> dict:
+            result = await jobs.start_agent(agent, task, cwd=cwd)
+            self.current_job = result.get("job_id", self.current_job)
+            return result  # the face morphs on the job_started event
+
+        def pick(jid):
+            return jid or self.current_job
+
+        self.tools.add("start_agent", "Start a coding agent on a task in the background. Returns a job id at once.", {
+            "type": "object", "required": ["agent", "task"], "properties": {
+                "agent": {"type": "string", "enum": AGENTS}, "task": {"type": "string"},
+                "cwd": {"type": "string", "description": "Optional working folder."}}}, start_agent)
+        self.tools.add("get_status", "Recent progress of a job: state, latest actions, files.", {
+            "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.get_status(pick(job_id)))
+        self.tools.add("send_followup", "Send a follow-up instruction to a job.", {
+            "type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}},
+            lambda text, job_id=None: jobs.send_followup(pick(job_id), text))
+        self.tools.add("stop_agent", "Stop a job. Confirm with the user first.", {
+            "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
+        return jobs
+
+    SPOKEN = {"job_done": "finished", "job_failed": "failed", "job_waiting": "needs your input"}
+    # Allow / Deny in each backend's native schema (see docs/jobs.md)
+    ANSWERS = {"claude": ({"decision": "allow"}, {"decision": "deny"}),
+               "codex": ({"decision": "accept"}, {"decision": "decline"}),
+               "opencode": ({"reply": "once"}, {"reply": "reject"})}
+
+    async def _answer(self, job_id: str, request_id: str, allow: bool) -> None:
+        """Only the user's click answers a permission request, never the voice model."""
+        agent = (await self.jobs.get_status(job_id)).get("agent", "claude")
+        yes, no = self.ANSWERS.get(agent, self.ANSWERS["claude"])
+        await self.jobs.respond_to_request(job_id, request_id, yes if allow else no)
+        await self.face.send(type="bubble", text="Allowed." if allow else "Denied.", links=[])
+
+    async def _ask(self, ev: dict) -> None:
+        req = ev.get("request") or {}
+        if req.get("method") != "permission":
+            return
+        detail = json.dumps(req.get("input", ""))[:160] if req.get("input") else ""
+        await self.face.send(type="bubble", text=f"{ev.get('message', 'Allow?')} {detail}".strip(), links=[],
+                             ask={"job_id": ev["job_id"], "request_id": req["id"]})
+
+    async def _announce(self, ev: dict) -> None:
+        """Queue a job event for speech once; acknowledge it to the job manager when delivered."""
+        eid = ev.get("event_id")
+        if ev.get("type") not in self.SPOKEN or eid in self._announced:
+            return
+        self._announced.add(eid)
+        text = f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {self.SPOKEN[ev['type']]}: {ev.get('message', '')}"
+        pending = lambda: any(p.get("event_id") == eid for p in self.jobs.pending_notifications())
+        await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None,
+                                  still_relevant=pending if eid else (lambda: True))
+
+    async def _forward_job_events(self) -> None:
+        while True:
+            ev = await self.jobs.events.get()
+            if ev.get("type") == "job_started":
+                await self.face.send(type="identity", who=ev.get("agent", "hf"))
+            if ev.get("type") == "job_waiting":
+                await self._ask(ev)
+            await self._announce(ev)
+
+    # --- run -------------------------------------------------------------
+    async def run(self, ready: threading.Event | None = None) -> None:
+        from .audio import Audio
+
+        await self.face.start()
+        await self.face.send(type="identity", who="hf")
+        if ready:
+            ready.set()
+        self.audio = Audio(self.rate, self.session.send_audio, self._level_sender(asyncio.get_running_loop()),
+                           echo_cancellation=self.echo_cancellation)
+        tasks = [asyncio.create_task(self.audio.run())]
+        if self.jobs is not None:
+            tasks.append(asyncio.create_task(self._forward_job_events()))
+        try:
+            while True:  # keep the conversation alive across disconnects; jobs keep running
+                if self.jobs is not None:  # results not yet delivered, including ones from before a drop
+                    self.session.pending_notes.clear()
+                    self._announced.clear()
+                    for ev in self.jobs.pending_notifications():
+                        await self._announce(ev)
+                try:
+                    await self.session.run()
+                except Exception as e:
+                    log.warning("voice connection lost (%s); reconnecting", e)
+                await asyncio.sleep(2)
+        finally:
+            for t in tasks:
+                t.cancel()
+            if self.jobs is not None:
+                await self.jobs.close()
+            await self.face.stop()
+
+
+def hf_token() -> str | None:
+    """$HF_TOKEN, else the token saved by `hf auth login`."""
+    if os.environ.get("HF_TOKEN"):
+        return os.environ["HF_TOKEN"]
+    path = os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "token")
+    return open(path).read().strip() if os.path.exists(path) else None
+
+
+def bottom_right(webview, w: int, h: int, margin: int = 16, dock: int = 72) -> tuple[int | None, int | None]:
+    """Top-left corner that puts the window in the bottom right of the main screen, clear of the Dock."""
+    try:
+        screen = webview.screens[0]
+        return screen.width - w - margin, screen.height - h - dock
+    except Exception:  # no screen info: let the OS place it
+        return None, None
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Local voice agent for coding agents.")
+    p.add_argument("--url", default=os.environ.get("HF_VOICE_URL", HOSTED_HF_VOICE),
+                   help="hosted HF-voice load balancer (https://…) or a direct ws(s)://…/v1/realtime URL; or $HF_VOICE_URL")
+    p.add_argument("--rate", type=int, default=24000, help="PCM16 sample rate (the Realtime default is 24 kHz)")
+    p.add_argument("--port", type=int, default=8770, help="local port for the face page")
+    p.add_argument("--no-window", action="store_true", help="open the face in the browser instead of a floating window")
+    p.add_argument("--size", type=float, default=1.0, help="scale of the mascot and its window, e.g. 0.7 or 1.5")
+    p.add_argument("--no-echo-cancellation", action="store_true", help="turn off echo cancellation (use headphones)")
+    a = p.parse_args()
+    if not 0.3 <= a.size <= 4:
+        p.error("--size must be between 0.3 and 4")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    app = App(a.url, hf_token(), a.rate, a.port, echo_cancellation=not a.no_echo_cancellation)
+
+    try:
+        import webview
+    except ImportError:
+        webview = None
+    page = f"{app.face.url}?size={a.size:g}"
+    if a.no_window or webview is None:
+        threading.Timer(1.0, webbrowser.open, [page]).start()
+        asyncio.run(app.run())
+        return
+
+    # pywebview must own the main thread; the voice loop runs in a second one.
+    ready = threading.Event()
+    threading.Thread(target=lambda: asyncio.run(app.run(ready)), daemon=True).start()
+    ready.wait(10)
+    w, h = round(340 * a.size), round(360 * a.size)
+    x, y = bottom_right(webview, w, h)
+    webview.create_window("Voice Agent", page, width=w, height=h, x=x, y=y, frameless=True, easy_drag=True,
+                          on_top=True, transparent=True, background_color="#000000")
+    webview.start()
+
+
+if __name__ == "__main__":
+    main()
