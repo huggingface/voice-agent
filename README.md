@@ -20,7 +20,11 @@ The HF mascot appears in the bottom right. Say *"Claude Code, make me a personal
 *"how is it going?"* while it works, and click **Allow** / **Deny** if it asks for permission.
 It tells you when the job is done. On macOS, allow microphone access for your terminal the first time.
 
-Options: `--size 1.5` (or `0.7`) scales the mascot; `--no-window` shows it in your browser instead;
+Drop files on the mascot to hand them over (then just say what to do with them). Type or paste anywhere on
+the mascot to write instead of speaking; Esc closes.
+
+Options: `--size 1.5` (or `0.7`) scales the mascot; `--keyboard` adds a small key to click for typing;
+`--no-window` shows it in your browser instead;
 `--no-echo-cancellation` if you use headphones; `--url` (or `$HF_VOICE_URL`) picks another endpoint.
 
 <details><summary>How it connects</summary>

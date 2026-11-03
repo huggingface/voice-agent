@@ -4,171 +4,373 @@
 <meta charset="utf-8">
 <title>Voice Agent</title>
 <style>
-  :root { --tip: #ffffe1; --ink: #1d1d1f; }
+  @font-face { font-family: "Silkscreen"; src: url("fonts/Silkscreen-Regular.ttf"); }  /* OFL, see fonts/OFL.txt */
+  :root { --pixel: "Silkscreen", monospace; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
-  body {
-    font: 13px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--ink);
-    display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; padding: 8px 12px;
-  }
-  .bubble {
-    position: relative; max-width: 300px; margin: 0 24px 12px 0;
-    background: var(--tip); border: 1px solid #000; border-radius: 8px; padding: 9px 11px;
-    box-shadow: 2px 3px 0 rgba(0,0,0,.18);
-  }
-  .bubble[hidden] { display: none; }
-  .bubble::after { /* tail pointing down to the mouth */
-    content: ""; position: absolute; right: 52px; bottom: -11px; width: 16px; height: 11px;
-    background: var(--tip); border-right: 1px solid #000; border-bottom: 1px solid #000; transform: skewX(-35deg);
-  }
-  .who { font-weight: 600; font-size: 12px; margin-bottom: 3px; }
-  .links { display: flex; flex-wrap: wrap; gap: 6px; }
-  .links:not(:empty) { margin-top: 8px; }
-  .links button { font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid #000; border-radius: 4px; background: #fff; cursor: pointer; }
-  .links button.yes { background: var(--ink); color: #fff; }
-  .links a {
-    padding: 3px 8px; border: 1px solid #000; border-radius: 4px; background: #fff;
-    font: 12px ui-monospace, Menlo, monospace; color: #0b57d0; text-decoration: none; cursor: pointer;
-  }
-  svg.mascot { width: 170px; height: 150px; overflow: visible; cursor: grab; }
-  .speaking .bodyg { animation: bob .28s steps(2) infinite alternate; }
-  .idle .bodyg, .listening .bodyg { animation: breathe 2.8s steps(2) infinite; }
-  @keyframes bob { to { transform: translateY(-4px); } }
-  @keyframes breathe { 50% { transform: translateY(-2px); } }
-  .bodyg { filter: drop-shadow(3px 4px 0 rgba(0,0,0,.22)); }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  body { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; padding: 8px 10px; }
+  .unit { display: flex; flex-direction: column; align-items: flex-end; gap: 22px; }
+  .stack { display: flex; flex-direction: column; align-items: flex-end; gap: 28px; }
+  .mrow { position: relative; }
+  svg.mascot { display: block; overflow: visible; cursor: grab; touch-action: none; filter: drop-shadow(3px 4px 0 rgba(0,0,0,.2)); }
+  svg.mascot.dragging { cursor: grabbing; }
+  /* optional (--keyboard): a small key on the mascot's bottom-right corner */
+  .key { position: absolute; right: 4px; bottom: 2px; width: 22px; height: 18px; display: grid; place-items: center;
+         cursor: pointer; border: 0; padding: 0; background: none; opacity: .6; }
+  .key:hover, .key[aria-expanded=true] { opacity: 1; }
+  .key[hidden] { display: none; }
+
+  /* name-tab bubbles: black border, white fill, hard shadow, Silkscreen */
+  .bub { position: relative; max-width: 290px; background: #fff; border: 3px solid #000; box-shadow: 5px 5px 0 #000;
+         padding: 11px 12px; font-family: var(--pixel); font-size: 12px; line-height: 1.45; color: #000; margin: 0 22px 0 0; }
+  .bub .tab { position: absolute; left: -3px; top: -21px; background: #000; color: #fff; padding: 3px 8px 2px; font-size: 11px; line-height: 1.3; }
+  .bub .tail { position: absolute; bottom: -28px; right: 34px; z-index: 2; line-height: 0; }
+  .bub.you { margin: 0 56px 24px 0; max-width: 250px; order: 0; }  /* extra room: its tail must clear the agent's name tab */
+  .bub.agent { order: 1; }   /* the agent's bubble always sits right above the mascot, its tail on the mouth */
+  .bub.you .tail { right: auto; left: 18px; }              /* the user's tail points away from the mascot */
+  .bub input { font: inherit; border: 0; outline: 0; background: transparent; width: 210px; padding: 0; color: #000; user-select: text; }
+  .bub input::placeholder { color: #9aa0a6; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+  .btns:empty { display: none; }
+  .pbtn { font-family: var(--pixel); font-size: 11px; padding: 4px 8px 3px; border: 2px solid #000; background: #fff; color: #000;
+          cursor: pointer; box-shadow: 2px 2px 0 #000; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pbtn.dark { background: #000; color: #fff; }
+  .pbtn:active { transform: translate(2px, 2px); box-shadow: none; }
+  /* context tray: what the agent has been handed; a check tab pops out of its top when something arrives */
+  .tray { position: absolute; left: 4px; bottom: 2px; display: flex; gap: 4px; align-items: center; font-family: var(--pixel); font-size: 11px;
+          background: #fff; border: 2px solid #000; box-shadow: 2px 2px 0 #000; padding: 2px 6px 1px 4px; cursor: pointer; line-height: 1.2; }
+  .tray[hidden], .ctx[hidden] { display: none; }
+  .tray .ok { position: absolute; left: -2px; top: -14px; background: #000; padding: 2px 4px 1px; line-height: 0; }
+  .ctx { position: absolute; left: 4px; bottom: 28px; background: #fff; border: 3px solid #000; box-shadow: 4px 4px 0 #000; padding: 8px 10px;
+         font-family: var(--pixel); font-size: 11px; line-height: 1.6; max-width: 260px; z-index: 3; }
+  .ctx .row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ctx .x { cursor: pointer; margin-left: 6px; }
+  .fly { position: fixed; pointer-events: none; z-index: 5; line-height: 0; filter: drop-shadow(2px 2px 0 rgba(0,0,0,.25)); }
 </style>
 </head>
 <body>
-  <div class="bubble" id="bubble" hidden>
-    <div class="who" id="who"></div>
-    <div id="text"></div>
-    <div class="links" id="links"></div>
+  <div class="unit" id="unit">
+    <div class="stack" id="stack"></div>
+    <div class="mrow">
+      <svg class="mascot" id="mascot" shape-rendering="crispEdges"></svg>
+      <div class="tray" id="tray" hidden title="What the agent has been given"></div>
+      <div class="ctx" id="ctx" hidden></div>
+      <button class="key" id="key" title="Type to the agent (or just start typing)" aria-expanded="false" hidden>
+        <svg width="22" height="18" viewBox="0 0 11 9" shape-rendering="crispEdges"><path fill="#000" d="M1 0h9v1h1v7h-1v1H1V8H0V1h1z"/><path fill="#fff" d="M1 1h9v6H1z"/><path fill="#000" d="M2 2h1v1H2zM4 2h1v1H4zM6 2h1v1H6zM8 2h1v1H8zM3 4h1v1H3zM5 4h1v1H5zM7 4h1v1H7zM3 6h5v1H3z"/></svg>
+      </button>
+    </div>
   </div>
-  <svg class="mascot idle" id="mascot" shape-rendering="crispEdges"><g class="bodyg" id="body"></g></svg>
 
 <script src="characters.js"></script>
 <script>
-  // ?size=1.5 scales the mascot and bubble together (the window is scaled to match)
-  const size = parseFloat(new URLSearchParams(location.search).get('size')) || 1
+  const params = new URLSearchParams(location.search)
+  // ?size=1.5 scales everything (the window is scaled to match); ?keyboard=1 shows the key
+  const size = parseFloat(params.get('size')) || 1
   if (size !== 1) document.body.style.zoom = size
   const NS = 'http://www.w3.org/2000/svg'
-  const svg = document.getElementById('mascot'), bodyG = document.getElementById('body')
-  const W = 200, H = 130  // shared box every character is centred in (bottom aligned)
-  svg.setAttribute('viewBox', `-10 -10 ${W + 20} ${H + 20}`)
+  const sleep = ms => new Promise(r => setTimeout(r, ms))
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+  const svg = document.getElementById('mascot'), stack = document.getElementById('stack'), keyBtn = document.getElementById('key')
+  keyBtn.hidden = params.get('keyboard') !== '1'
 
-  function cellsOf(c) {
-    const [cw, ch] = c.cell, cols = c.map[0].length, rows = c.map.length
-    const ox = (W - cols * cw) / 2, oy = H - rows * ch, out = []
-    c.map.forEach((row, y) => [...row].forEach((k, x) => {
-      if (k !== '.') out.push({ x: ox + x * cw, y: oy + y * ch, w: cw, h: ch, fill: c.pal[k] })
-    }))
-    return { cells: out, ox, oy }
+  // --- pixels ------------------------------------------------------------
+  // Every character is drawn as a list of cells in a shared box (bottom aligned), from its map and a pose:
+  // { shear: [px per row], armsUp, eyeDX, blink, stretch, squash, lift }. The morph interpolates two such lists.
+  const W = 200, H = 140, PAD = 14
+  svg.setAttribute('viewBox', `${-PAD} ${-PAD} ${W + 2 * PAD} ${H + 2 * PAD}`)
+  svg.setAttribute('width', 190); svg.setAttribute('height', 190 * (H + 2 * PAD) / (W + 2 * PAD))
+  let key = 'hf', pose = {}, mouthLevel = 0
+  function cellsOf(k, p = {}) {
+    const c = CHARS[k], [cw, ch] = c.cell, rows = c.map.length, cols = c.map[0].length, stretch = p.stretch || 0
+    const ox = (W - cols * cw) / 2, oy = H - rows * ch - stretch * (rows - 1) - (p.lift || 0)
+    const body = [], eyes = []
+    c.map.forEach((row, y) => {
+      const dx = (p.shear && p.shear[y]) || 0, Y = oy + y * (ch + stretch), h = ch + stretch
+      ;[...row].forEach((ltr, x) => {
+        if (ltr === '.') return
+        const X = ox + x * cw + dx
+        if (c.arms && c.arms.includes(ltr) && p.armsUp) return body.push({ x: X, y: Y - ch * p.armsUp, w: cw, h, fill: c.pal[ltr] })
+        if (c.eyes && ltr === c.eyes) {
+          body.push({ x: X, y: Y, w: cw, h, fill: c.pal['#'] })  // face behind the eye
+          const ex = X + (p.eyeDX || 0) * cw, up = c.map[y - 1] && c.map[y - 1][x] === ltr, down = c.map[y + 1] && c.map[y + 1][x] === ltr
+          if (!p.blink) eyes.push({ x: ex, y: Y, w: cw, h, fill: c.pal[ltr] })
+          else if (down && !up) eyes.push({ x: ex, y: Y + h - 2, w: cw, h: 4, fill: c.pal[ltr] })  // one thin bar per eye
+          else if (!down && !up) eyes.push({ x: ex, y: Y + h / 2 - 2, w: cw, h: 4, fill: c.pal[ltr] })
+          return
+        }
+        body.push({ x: X, y: Y, w: cw, h, fill: c.pal[ltr] })
+      })
+    })
+    return { cells: body.concat(eyes), ox, oy, stretch }  // eyes last, so a glancing eye is never painted over
   }
-  function setRect(r, c) {
-    r.setAttribute('x', c.x); r.setAttribute('y', c.y); r.setAttribute('width', c.w); r.setAttribute('height', c.h)
-    r.setAttribute('fill', c.fill); r.setAttribute('opacity', c.o ?? 1)
+  function rectsSvg(cells) {
+    return cells.map(c => `<rect x="${c.x}" y="${c.y}" width="${c.w}" height="${c.h}" fill="${c.fill}"${c.o === 0 ? ' opacity="0"' : ''}/>`).join('')
   }
-
-  let key = 'hf', rects = [], mouthG
-  function render(cells) {
-    bodyG.innerHTML = ''
-    rects = cells.map(c => { const r = document.createElementNS(NS, 'rect'); bodyG.append(r); setRect(r, c); return r })
-    mouthG = document.createElementNS(NS, 'g'); bodyG.append(mouthG)
+  function draw() {
+    const c = CHARS[key], { cells, ox, oy, stretch } = cellsOf(key, pose)
+    let mouth = ''
+    const m = c.mouth, [w, h] = m.shapes[mouthLevel]
+    if (w) {
+      const row = Math.floor(m.y / c.cell[1]), dx = (pose.shear && pose.shear[row]) || 0, my = oy + m.y + row * stretch
+      mouth = `<rect x="${ox + m.cx - w / 2 + dx}" y="${m.anchor === 'bottom' ? my - h : my}" width="${w}" height="${h}" fill="${m.color}"/>`
+    }
+    const sx = pose.squash ? 1.15 : 1, sy = pose.squash ? 0.8 : 1
+    svg.innerHTML = `<g transform="translate(${W / 2} ${H}) scale(${sx} ${sy}) translate(${-W / 2} ${-H})">${rectsSvg(cells)}${mouth}</g>`
   }
-  let mouthLevel = -1
-  function setMouth(level) {
-    if (level === mouthLevel || !mouthG) return
-    mouthLevel = level
-    mouthG.innerHTML = ''
-    const c = CHARS[key], m = c.mouth, { ox, oy } = cellsOf(c), [w, h] = m.shapes[level]
-    if (!w) return
-    const r = document.createElementNS(NS, 'rect')
-    setRect(r, { x: ox + m.cx - w / 2, y: m.anchor === 'bottom' ? oy + m.y - h : oy + m.y, w, h, fill: m.color })
-    mouthG.append(r)
-  }
+  const setPose = p => { Object.assign(pose, p); if (!morphing) draw() }
+  function setMouth(level) { if (level !== mouthLevel) { mouthLevel = level; if (!morphing) draw() } }
 
   // --- morph: every target pixel flies in from the nearest source pixel ----
   // 6 steps of 100 ms, no easing; colours switch at the halfway step.
-  const sleep = ms => new Promise(r => setTimeout(r, ms))
-  let morphing = Promise.resolve()
-  function morph(to) {
-    morphing = morphing.then(() => doMorph(to))
-    return morphing
-  }
+  let morphing = false, morphQueue = Promise.resolve()
+  const morph = to => (morphQueue = morphQueue.then(() => doMorph(to)))
   async function doMorph(to) {
     if (to === key || !CHARS[to]) return
-    const from = cellsOf(CHARS[key]).cells, dst = cellsOf(CHARS[to]).cells
+    morphing = true
+    const from = cellsOf(key).cells, dst = cellsOf(to).cells
     const nearest = (p, list) => list.reduce((b, q) => ((q.x - p.x) ** 2 + (q.y - p.y) ** 2 < (b.x - p.x) ** 2 + (b.y - p.y) ** 2 ? q : b))
     const pairs = dst.map(d => [nearest(d, from), d])
     const used = new Set(pairs.map(p => p[0]))
     for (const s of from) if (!used.has(s)) pairs.push([s, { ...nearest(s, dst), o: 0 }])
-    key = to
-    render(pairs.map(p => p[0]))
     for (let i = 1; i <= 6; i++) {
       const t = i / 6
-      pairs.forEach(([s, d], j) => setRect(rects[j], {
+      svg.innerHTML = rectsSvg(pairs.map(([s, d]) => ({
         x: s.x + (d.x - s.x) * t, y: s.y + (d.y - s.y) * t, w: s.w + (d.w - s.w) * t, h: s.h + (d.h - s.h) * t,
-        fill: t >= 0.5 ? d.fill : s.fill, o: t === 1 ? (d.o ?? 1) : 1,
-      }))
+        fill: t >= 0.5 ? d.fill : s.fill, o: t === 1 ? d.o : 1,
+      })))
       await sleep(100)
     }
-    render(cellsOf(CHARS[to]).cells); mouthLevel = -1; setMouth(0)
-    document.getElementById('who').textContent = CHARS[to].name
+    key = to; pose = {}; mouthLevel = 0; morphing = false; draw()
+    if (agentBub) agentBub.querySelector('.tab').textContent = CHARS[key].name
   }
 
-  // --- bubble ------------------------------------------------------------
-  const bubble = document.getElementById('bubble'), textEl = document.getElementById('text'), linksEl = document.getElementById('links')
-  let hideTimer, raw = '', pendingAsk = null  // a permission question stays until it is answered
-  function showBubble(text, links = [], append = false, ask = null) {
+  // --- idle: blink, glance, breathe (never while dragged or talking) -----------
+  let dragging = false, voice = 'idle'
+  const busy = () => dragging || morphing || voice === 'speaking'
+  ;(async () => { for (;;) { await sleep(1800 + Math.random() * 3000); if (!busy()) { setPose({ blink: true }); await sleep(110); setPose({ blink: false }) } } })()
+  ;(async () => { for (;;) { await sleep(3500 + Math.random() * 3500); if (!busy()) { setPose({ eyeDX: Math.random() < .5 ? -1 : 1 }); await sleep(900 + Math.random() * 600); setPose({ eyeDX: 0 }) } } })()
+  ;(async () => { for (;;) { await sleep(1400); if (!dragging) { setPose({ lift: 2 }); await sleep(1400); if (!dragging) setPose({ lift: 0 }) } } })()
+
+  // --- Dangle: picked up it stretches and throws its hands up; the bottom row swings with the motion ---
+  // In the app window the drag moves the window (through the pywebview API); in a browser it moves the unit.
+  const unit = document.getElementById('unit')
+  const api = () => window.pywebview && window.pywebview.api
+  function legSwing(v) {
+    const c = CHARS[key], rows = c.map.length, half = c.cell[0] / 2
+    const a = Math.max(-2, Math.min(2, Math.round(-v / 4))) * half
+    return Array.from({ length: rows }, (_, r) => (r === rows - 1 ? a : 0))
+  }
+  let start = null, last = null, vx = 0, offset = { x: 0, y: 0 }, moveQueued = null
+  svg.addEventListener('pointerdown', async e => {
+    svg.setPointerCapture(e.pointerId); svg.classList.add('dragging'); dragging = true
+    start = { sx: e.screenX, sy: e.screenY, win: null, off: { ...offset } }
+    if (api()) start.win = await api().window_position()
+    last = { x: e.screenX, t: performance.now() }; vx = 0
+    setPose({ lift: 0, eyeDX: 0, armsUp: 2, stretch: 2 })
+  })
+  svg.addEventListener('pointermove', e => {
+    if (!dragging || !start) return
+    const dx = e.screenX - start.sx, dy = e.screenY - start.sy
+    if (start.win) {  // move the native window, at most once per frame
+      moveQueued = [start.win[0] + dx, start.win[1] + dy]
+      requestAnimationFrame(() => { if (moveQueued) { api().move_window(...moveQueued); moveQueued = null } })
+    } else if (!api()) {
+      offset = { x: start.off.x + dx, y: start.off.y + dy }; unit.style.transform = `translate(${offset.x}px, ${offset.y}px)`
+    }
+    const now = performance.now(), dt = Math.max(8, now - last.t)
+    vx = 0.6 * vx + 0.4 * ((e.screenX - last.x) / dt) * 16; last = { x: e.screenX, t: now }
+    setPose({ shear: legSwing(vx) })
+  })
+  setInterval(() => { if (dragging && last && performance.now() - last.t > 90) { vx *= 0.3; setPose({ shear: legSwing(vx) }) } }, 90)
+  svg.addEventListener('pointerup', async () => {
+    svg.classList.remove('dragging')
+    setPose({ shear: null, stretch: 0, armsUp: 0, squash: 1 }); await sleep(100); setPose({ squash: 0 })
+    dragging = false; start = null
+  })
+
+  // --- bubbles -----------------------------------------------------------------
+  // Stepped tail in 4 px pixels; its top two rows are white so it opens the border and the hard shadow,
+  // and it casts the same +1/+1 pixel shadow. mirror points it away from the mascot (the user's bubble).
+  function tailSvg(mirror) {
+    let shape = ['kwwwwk', 'kwwwwk', '.kwwwk', '..kwwk', '...kwk', '....kk']
+    if (mirror) shape = shape.map(r => [...r].reverse().join(''))
+    const grid = shape.map(r => [...r + '.']); grid.push([...'.......'])
+    shape.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.' && y > 0 && grid[y + 1][x + 1] === '.') grid[y + 1][x + 1] = 's' }))
+    let r = ''; grid.forEach((row, y) => row.forEach((c, x) => { if (c !== '.') r += `<rect x="${x * 4}" y="${y * 4}" width="4" height="4" fill="${c === 'w' ? '#fff' : '#000'}"/>` }))
+    return `<span class="tail"><svg width="28" height="28" viewBox="0 0 28 28" shape-rendering="crispEdges">${r}</svg></span>`
+  }
+  function makeBubble(cls, who, mirror) {
+    const el = document.createElement('div'); el.className = 'bub ' + cls
+    el.innerHTML = `<span class="tab">${esc(who)}</span><div class="body"></div><div class="btns"></div>${tailSvg(mirror)}`
+    return el
+  }
+
+  // the agent's bubble: spoken text streams in; display() and permission questions add buttons
+  let agentBub = null, raw = '', newTurn = true, hideTimer = null, pendingAsk = null
+  function agentBubble() {
+    if (!agentBub) { agentBub = makeBubble('agent', CHARS[key].name, false); stack.append(agentBub) }
     clearTimeout(hideTimer)
-    document.getElementById('who').textContent = CHARS[key].name
+    return agentBub
+  }
+  function showAgent(text, links = [], append = false, ask = null) {
+    const b = agentBubble()
     raw = append ? raw + text : text
-    textEl.textContent = raw.replace(/<\/?[a-z][^>]*>/gi, '').trim()  // models sometimes wrap speech in <speak> tags
+    b.querySelector('.body').textContent = raw.replace(/<\/?[a-z][^>]*>/gi, '').trim()  // models sometimes wrap speech in <speak> tags
     if (!append) {
-      linksEl.innerHTML = ''
+      const btns = b.querySelector('.btns'); btns.innerHTML = ''
       for (const l of links) {
-        const a = document.createElement('a')
-        a.textContent = '↗ ' + (l.title || l.url)
-        a.onclick = () => send({ type: 'open', url: l.url })
-        linksEl.append(a)
+        const a = document.createElement('button'); a.className = 'pbtn dark'; a.textContent = '↗ ' + (l.title || l.url)
+        a.onclick = () => send({ type: 'open', url: l.url }); btns.append(a)
       }
       if (ask) pendingAsk = ask
-      if (pendingAsk) for (const [label, allow] of [['Allow', true], ['Deny', false]]) {
-        const b = document.createElement('button')
-        b.textContent = label; if (allow) b.className = 'yes'
-        b.onclick = () => { send({ type: 'answer', job_id: pendingAsk.job_id, request_id: pendingAsk.request_id, allow }); pendingAsk = null; linksEl.innerHTML = '' }
-        linksEl.append(b)
+      if (pendingAsk) for (const [label, allow] of [['ALLOW', true], ['DENY', false]]) {
+        const btn = document.createElement('button'); btn.className = 'pbtn' + (allow ? ' dark' : ''); btn.textContent = label
+        btn.onclick = () => { send({ type: 'answer', job_id: pendingAsk.job_id, request_id: pendingAsk.request_id, allow }); pendingAsk = null; btns.innerHTML = '' }
+        btns.append(btn)
       }
     }
-    bubble.hidden = !textEl.textContent && !linksEl.children.length
   }
-  function hideLater() {  // spoken lines fade after a while; bubbles with links stay
+  function hideAgentLater() {  // spoken lines fade after a while; bubbles with buttons stay
     clearTimeout(hideTimer)
-    if (!linksEl.children.length) hideTimer = setTimeout(() => { bubble.hidden = true }, 8000)
+    if (agentBub && !agentBub.querySelector('.btns').children.length)
+      hideTimer = setTimeout(() => { if (agentBub) { agentBub.remove(); agentBub = null } }, 8000)
   }
 
+  // the user's bubble: typing and pasting instead of speaking. Esc always closes it.
+  let youBub = null
+  function openYou(initial = '') {
+    if (sentBub) { sentBub.remove(); sentBub = null }
+    if (!youBub) {
+      youBub = makeBubble('you', 'YOU', true)
+      youBub.querySelector('.body').innerHTML = '<input placeholder="type or paste, enter to send">'
+      stack.append(youBub); keyBtn.setAttribute('aria-expanded', 'true')
+      const inp = youBub.querySelector('input')
+      inp.addEventListener('keydown', e => {
+        e.stopPropagation()
+        if (e.key === 'Escape') closeYou()
+        if (e.key === 'Enter' && inp.value.trim()) sendYou(inp.value.trim())
+      })
+    }
+    const inp = youBub.querySelector('input')
+    if (initial) inp.value += initial
+    inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length)
+  }
+  function closeYou() { if (youBub) youBub.remove(); youBub = null; keyBtn.setAttribute('aria-expanded', 'false') }
+  let sentBub = null, lastDropRect = null  // the last thing you sent stays until the agent answers (or 6 s)
+  function sendYou(text) {
+    send({ type: 'user', text, paths: [] })
+    if (sentBub) sentBub.remove()
+    sentBub = youBub; youBub = null; keyBtn.setAttribute('aria-expanded', 'false')
+    sentBub.querySelector('.body').textContent = text
+    const mine = sentBub; setTimeout(() => { if (sentBub === mine) { mine.remove(); sentBub = null } }, 6000)
+  }
+  // a drop goes straight to the agent (you say what to do with it); the YOU bubble is only for typing
+  function addFiles(paths, at = null) {
+    if (!paths.length) return
+    lastDropRect = at
+    send({ type: 'user', text: '', paths })
+  }
+
+  keyBtn.addEventListener('click', () => (youBub ? closeYou() : openYou()))
+  addEventListener('keydown', e => {  // "just type": any key opens the bubble with that character
+    if (youBub || e.metaKey || e.ctrlKey || e.altKey) return
+    if (e.key === 'Escape') return
+    if (e.key.length === 1) { e.preventDefault(); openYou(e.key) }
+  })
+  addEventListener('paste', e => {
+    if (youBub && document.activeElement === youBub.querySelector('input')) return
+    const t = e.clipboardData.getData('text'); if (t) { e.preventDefault(); openYou(t) }
+  })
+  // Dropped files: in the app window pywebview reports the real paths to the service, which sends
+  // them back as {type: "files"}; in a plain browser the page uploads a copy and gets its path.
+  addEventListener('dragover', e => { e.preventDefault(); setMouth(3) })
+  addEventListener('dragleave', () => setMouth(0))
+  let dropAt = null  // where the last drop landed, so the swallow starts there
+  addEventListener('drop', async e => {
+    e.preventDefault(); setMouth(0)
+    dropAt = { left: e.clientX, top: e.clientY, width: 0, height: 0 }
+    if (api()) return
+    const paths = []
+    for (const f of e.dataTransfer.files) {
+      const r = await fetch('upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f })
+      if (r.ok) paths.push((await r.json()).path)
+    }
+    if (!e.dataTransfer.files.length) { const t = e.dataTransfer.getData('text'); if (t) openYou(t) }
+    addFiles(paths, dropAt)
+  })
+
   // --- state from the local service -------------------------------------
-  let ws, voice = 'idle', newTurn = true
+  let ws
   function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)) }
   const LEVELS = [0.03, 0.12, 0.3]  // playback loudness thresholds for mouth shapes 1..3
   function onMessage(msg) {
     if (msg.type === 'identity') morph(msg.who)
     else if (msg.type === 'voice') {
       voice = msg.state
-      svg.setAttribute('class', 'mascot ' + voice)
       if (voice === 'speaking') newTurn = true
-      if (voice === 'idle') { setMouth(0); hideLater() }
+      if (voice === 'idle') { setMouth(0); hideAgentLater() }
     } else if (msg.type === 'level') setMouth(LEVELS.filter(t => msg.value >= t).length)
-    else if (msg.type === 'said') { showBubble(msg.text, [], !newTurn); newTurn = false }
-    else if (msg.type === 'bubble') { showBubble(msg.text, msg.links, false, msg.ask); newTurn = true }
+    else if (msg.type === 'said') { if (sentBub) { sentBub.remove(); sentBub = null } showAgent(msg.text, [], !newTurn); newTurn = false }
+    else if (msg.type === 'bubble') { showAgent(msg.text, msg.links, false, msg.ask); newTurn = true; hideAgentLater() }
+    else if (msg.type === 'files') addFiles(msg.paths || [], dropAt)
+    else if (msg.type === 'attached') attached(msg.paths || [], msg.kind || 'file')
   }
   function connect() {
     ws = new WebSocket(`ws://${location.host}/ws`)
     ws.onmessage = e => onMessage(JSON.parse(e.data))
     ws.onclose = () => setTimeout(connect, 1000)
   }
+  // --- "added to context": the icon hops into the mouth, the mascot gulps, the tray counts it --------
+  const PAL = { k: '#000', w: '#fff', g: '#c8ccd2', y: '#ffd21e', b: '#7fb2ff' }
+  const DOC = ['kkkkkkk...', 'kwwwwwkk..', 'kwwwwwkwk.', 'kwwwwwkkkk', 'kwkkkkwwwk', 'kwwwwwwwwk', 'kwkkkkkkwk',
+               'kwwwwwwwwk', 'kwkkkkkkwk', 'kwwwwwwwwk', 'kwkkkkwwwk', 'kwwwwwwwwk', 'kkkkkkkkkk']
+  const SHOT = ['kkkkkkkkkkkk', 'kbbbbbbbbbbk', 'kbbbbbbbyybk', 'kbbbbbbbyybk', 'kbbbkbbbbbbk', 'kbbkgkbbbkbk',
+                'kbkgggkbkgkk', 'kkgggggkgggk', 'kggggggggggk', 'kkkkkkkkkkkk']
+  const TICK = ['......w', '.....ww', 'w...ww.', 'ww.ww..', '.www...', '..w....']  // white on the black tab
+  function pix(map, cell, w = map[0].length * cell, h = map.length * cell) {
+    let r = ''; map.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.') r += `<rect x="${x * cell}" y="${y * cell}" width="${cell}" height="${cell}" fill="${PAL[c]}"/>` }))
+    return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges">${r}</svg>`
+  }
+  const tray = document.getElementById('tray'), ctx = document.getElementById('ctx')
+  let context = []  // paths the agent has been given
+  function renderTray() {
+    tray.hidden = !context.length
+    tray.innerHTML = pix(DOC, 1) + `<span>${context.length}</span>`
+    ctx.innerHTML = '<div style="margin-bottom:4px">IN CONTEXT</div>' + context.map((p, i) =>
+      `<div class="row" title="${esc(p)}">▤ ${esc(p.split('/').pop())}<span class="x" data-i="${i}">✕</span></div>`).join('')
+    ctx.querySelectorAll('.x').forEach(x => x.onclick = e => {
+      e.stopPropagation()
+      const [path] = context.splice(+x.dataset.i, 1); send({ type: 'forget', path })
+      if (!context.length) ctx.hidden = true
+      renderTray()
+    })
+  }
+  tray.addEventListener('pointerdown', e => e.stopPropagation())
+  tray.addEventListener('click', () => { ctx.hidden = !ctx.hidden })
+  const fadeOut = async el => { for (const o of [0.66, 0.33, 0]) { el.style.opacity = o; await sleep(110) } el.remove() }  // stepped
+  let swallowing = Promise.resolve()
+  const attached = (paths, kind) => (swallowing = swallowing.then(() => swallow(paths, kind)))
+  async function swallow(paths, kind) {
+    const m = svg.getBoundingClientRect(), from = lastDropRect || { left: 12, top: 12, width: 0, height: 0 }; lastDropRect = null
+    const icon = document.createElement('div'); icon.className = 'fly'; icon.innerHTML = pix(kind === 'shot' ? SHOT : DOC, 3); document.body.append(icon)
+    const start = { x: from.left + from.width / 2 - 16, y: from.top + from.height / 2 - 18 }
+    const mouth = { x: m.left + m.width / 2 - 16, y: m.top + m.height * 0.55 - 18 }
+    setMouth(3)
+    for (let i = 1; i <= 6; i++) {  // a stepped arc into the mouth, shrinking as it goes
+      const t = i / 6
+      icon.style.left = start.x + (mouth.x - start.x) * t + 'px'
+      icon.style.top = start.y + (mouth.y - start.y) * t - Math.sin(t * Math.PI) * 40 + 'px'
+      icon.style.transform = `scale(${1 - t * 0.6})`; await sleep(80)
+    }
+    icon.remove(); setMouth(1); await sleep(90); setMouth(0)  // gulp
+    setPose({ lift: 4 }); await sleep(90); setPose({ lift: 0 })
+    for (const p of paths) if (!context.includes(p)) context.push(p)
+    renderTray()
+    const ok = document.createElement('span'); ok.className = 'ok'; ok.innerHTML = pix(TICK, 2)
+    tray.append(ok); await sleep(1100); await fadeOut(ok)
+  }
 
-  render(cellsOf(CHARS.hf).cells); setMouth(0)
+  draw()
   connect()
 </script>
 </body>
