@@ -8,13 +8,25 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 import threading
 import time
 import webbrowser
+from pathlib import Path
 
 from .face_server import FaceServer
 from .realtime import RealtimeSession
 from .tools import Tools
+
+try:
+    from .attachments import file_inputs, take_screenshot
+except ImportError:  # until the attachments helper lands: same signatures, minimal behaviour
+    def file_inputs(paths: list[str]) -> dict:
+        ok = [os.path.abspath(p) for p in paths if os.path.exists(p)]
+        return {"paths": ok, "rejected": [{"path": p, "reason": "not found"} for p in paths if not os.path.exists(p)]}
+
+    async def take_screenshot(region: bool = False) -> dict:
+        raise RuntimeError("screenshots need voice_agent.attachments")
 
 log = logging.getLogger("voice_agent")
 
@@ -28,6 +40,7 @@ Messages marked [background event] come from the system, not the user: tell the 
 When a job is done, say where the result is and use display to show a link, or open_artifact to open it.
 When a job needs permission, say what it wants to do and ask the user to click Allow or Deny in the bubble;
 you cannot answer permission requests yourself.
+When the user shares files or a screenshot, pass their full paths to the coding agent in the task or a follow-up.
 Ask before stopping a job."""
 
 AGENTS = ["claude", "codex", "opencode"]
@@ -38,7 +51,9 @@ class App:
     def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None,
                  echo_cancellation: bool = True):
         self.echo_cancellation = echo_cancellation
-        self.face = FaceServer(port=port, on_answer=self._answer)
+        self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
+        self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, upload_dir=self.inbox)
+        self.loop: asyncio.AbstractEventLoop | None = None
         self.tools = Tools()
         self.rate = rate
         self.audio = None
@@ -90,6 +105,28 @@ class App:
         self.tools.add("open_artifact", "Open a URL or a local file/folder for the user.", {
             "type": "object", "required": ["target"], "properties": {"target": {"type": "string"}}}, open_artifact)
 
+        async def screenshot(region: bool = False) -> dict:
+            result = await take_screenshot(region)
+            await self.face.send(type="bubble", text="Screenshot taken.",
+                                 links=[{"title": os.path.basename(p), "url": "file://" + p} for p in result["paths"]])
+            return result
+
+        self.tools.add("take_screenshot", "Take a screenshot (or let the user pick a region) and return the PNG's path, "
+                       "e.g. to show a coding agent what the user sees.", {
+            "type": "object", "properties": {"region": {"type": "boolean", "description": "let the user select a region"}}},
+            screenshot)
+
+    async def _user(self, text: str, paths: list[str]) -> None:
+        """Text the user typed or pasted, and files they dropped, go to the model as the user's own words."""
+        files = file_inputs(paths) if paths else {"paths": [], "rejected": []}
+        parts = [text] if text else []
+        if files["paths"]:
+            parts.append("Attached files:\n" + "\n".join(f"- {p}" for p in files["paths"]))
+        for r in files["rejected"]:
+            parts.append(f"(could not attach {r['path']}: {r['reason']})")
+        if parts:
+            await self.session.notify("\n".join(parts), from_user=True)
+
     def _add_job_tools(self, jobs=None):
         if jobs is None:
             try:
@@ -138,7 +175,8 @@ class App:
         req = ev.get("request") or {}
         if req.get("method") != "permission":
             return
-        detail = json.dumps(req.get("input", ""))[:160] if req.get("input") else ""
+        inp = req.get("input") or {}
+        detail = inp.get("command") or inp.get("file_path") or (json.dumps(inp)[:160] if inp else "")
         await self.face.send(type="bubble", text=f"{ev.get('message', 'Allow?')} {detail}".strip(), links=[],
                              ask={"job_id": ev["job_id"], "request_id": req["id"]})
 
@@ -166,6 +204,7 @@ class App:
     async def run(self, ready: threading.Event | None = None) -> None:
         from .audio import Audio
 
+        self.loop = asyncio.get_running_loop()
         await self.face.start()
         await self.face.send(type="identity", who="hf")
         if ready:
@@ -220,6 +259,7 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8770, help="local port for the face page")
     p.add_argument("--no-window", action="store_true", help="open the face in the browser instead of a floating window")
     p.add_argument("--size", type=float, default=1.0, help="scale of the mascot and its window, e.g. 0.7 or 1.5")
+    p.add_argument("--keyboard", action="store_true", help="show a small keyboard key on the mascot (typing works anyway)")
     p.add_argument("--no-echo-cancellation", action="store_true", help="turn off echo cancellation (use headphones)")
     a = p.parse_args()
     if not 0.3 <= a.size <= 4:
@@ -231,7 +271,7 @@ def main() -> None:
         import webview
     except ImportError:
         webview = None
-    page = f"{app.face.url}?size={a.size:g}"
+    page = f"{app.face.url}?size={a.size:g}" + ("&keyboard=1" if a.keyboard else "")
     if a.no_window or webview is None:
         threading.Timer(1.0, webbrowser.open, [page]).start()
         asyncio.run(app.run())
@@ -241,11 +281,37 @@ def main() -> None:
     ready = threading.Event()
     threading.Thread(target=lambda: asyncio.run(app.run(ready)), daemon=True).start()
     ready.wait(10)
-    w, h = round(340 * a.size), round(360 * a.size)
+    w, h = round(340 * a.size), round(440 * a.size)  # room for your bubble above the agent's
     x, y = bottom_right(webview, w, h)
-    webview.create_window("Voice Agent", page, width=w, height=h, x=x, y=y, frameless=True, easy_drag=True,
-                          on_top=True, transparent=True, background_color="#000000")
+    api = WindowApi()
+    window = webview.create_window("Voice Agent", page, width=w, height=h, x=x, y=y, frameless=True, easy_drag=False,
+                                   on_top=True, transparent=True, background_color="#000000", js_api=api)
+    api._window = window
+
+    def on_drop(event: dict) -> None:  # pywebview adds the real path of each dropped file
+        paths = [f["pywebviewFullPath"] for f in event.get("dataTransfer", {}).get("files", []) if f.get("pywebviewFullPath")]
+        if paths and app.loop:
+            asyncio.run_coroutine_threadsafe(app.face.send(type="files", paths=paths), app.loop)
+
+    def on_loaded() -> None:
+        from webview.dom import DOMEventHandler
+        window.dom.document.events.drop += DOMEventHandler(on_drop, prevent_default=True, stop_propagation=True)
+
+    window.events.loaded += on_loaded
     webview.start()
+
+
+class WindowApi:
+    """Called from the page: the mascot moves its own window while it is dragged (so it can animate)."""
+
+    def __init__(self):
+        self._window = None
+
+    def window_position(self) -> list[int]:
+        return [self._window.x, self._window.y]
+
+    def move_window(self, x: float, y: float) -> None:
+        self._window.move(int(x), int(y))
 
 
 if __name__ == "__main__":

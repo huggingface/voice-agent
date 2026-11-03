@@ -7,9 +7,12 @@ Messages to the page (JSON):
   {"type": "said", "text": "..."}                        append to the bubble
   {"type": "bubble", "text": "...", "links": [{"title", "url"}], "ask": {"job_id", "request_id"}}
                                                          replace the bubble; "ask" adds Allow / Deny buttons
+  {"type": "files", "paths": [...]}                      files dropped on the window (native paths)
 Messages from the page:
   {"type": "open", "url": "..."}                          a link in the bubble was clicked
   {"type": "answer", "job_id", "request_id", "allow"}     the user clicked Allow or Deny
+  {"type": "user", "text": "...", "paths": [...]}          the user typed or pasted text, with dropped files
+POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
 """
 
 import json
@@ -26,13 +29,17 @@ STATIC = Path(__file__).parent / "face"
 
 class FaceServer:
     def __init__(self, host: str = "127.0.0.1", port: int = 8770,
-                 on_answer: Callable[[str, str, bool], Awaitable[None]] | None = None):
-        self.host, self.port, self.on_answer = host, port, on_answer
+                 on_answer: Callable[[str, str, bool], Awaitable[None]] | None = None,
+                 on_user: Callable[[str, list[str]], Awaitable[None]] | None = None,
+                 upload_dir: Path | None = None):
+        self.host, self.port, self.on_answer, self.on_user = host, port, on_answer, on_user
+        self.upload_dir = upload_dir
         self.clients: set[web.WebSocketResponse] = set()
         self.last: dict[str, dict] = {}  # latest message per type, replayed to a page that (re)connects
         self.app = web.Application()
         self.app.router.add_get("/", lambda r: web.FileResponse(STATIC / "index.html"))
         self.app.router.add_get("/ws", self._ws)
+        self.app.router.add_post("/upload", self._upload)
         self.app.router.add_static("/", STATIC)
         self._runner: web.AppRunner | None = None
 
@@ -72,5 +79,22 @@ class FaceServer:
                     webbrowser.open(msg["url"])
                 elif msg.get("type") == "answer" and self.on_answer:
                     await self.on_answer(msg["job_id"], msg["request_id"], bool(msg.get("allow")))
+                elif msg.get("type") == "user" and self.on_user:
+                    await self.on_user(str(msg.get("text", "")), [str(p) for p in msg.get("paths", [])])
         self.clients.discard(ws)
         return ws
+
+    async def _upload(self, request: web.Request) -> web.Response:
+        """Keep a copy of a file dropped in a plain browser (which hides real paths) and return its path."""
+        if self.upload_dir is None:
+            raise web.HTTPNotFound()
+        name = Path(request.query.get("name", "file")).name or "file"  # never a path from the page
+        target = self.upload_dir / name
+        n = 1
+        while target.exists():
+            target = self.upload_dir / f"{target.stem.split('-copy')[0]}-copy{n}{target.suffix}"
+            n += 1
+        with target.open("wb") as out:
+            async for chunk in request.content.iter_chunked(1 << 16):
+                out.write(chunk)
+        return web.json_response({"path": str(target)})
