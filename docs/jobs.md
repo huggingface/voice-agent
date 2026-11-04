@@ -21,11 +21,11 @@ await manager.close()
 
 `start_agent` schedules work and returns a job ID without waiting for a backend
 connection or an agent turn. Each new job gets its own working directory unless
-`cwd` is supplied. Names are `claude`, `codex` and `opencode`. The host must already
+`cwd` is supplied. Names are `claude`, `codex`, `opencode` and `hermes`. The host must already
 have the relevant CLI and login configured.
 
-The adapters use Claude Agent SDK, Codex app-server over stdio, and a loopback
-OpenCode HTTP/SSE server. Runtime Python dependencies are `claude-agent-sdk` and
+The adapters use Claude Agent SDK, Codex app-server over stdio, a loopback
+OpenCode HTTP/SSE server, and Hermes ACP (`hermes acp`) over stdio. Runtime Python dependencies are `claude-agent-sdk` and
 `httpx` (imported only for the backend that needs them). The manager itself and
 its fake-backend checks use the standard library. Python 3.11 or later is needed.
 
@@ -98,6 +98,10 @@ Responses use the native backend's schema:
   the `answers` structure from Codex's app-server schema.
 - OpenCode permissions: `{"reply": "once"}` or `{"reply": "reject"}` (the native
   `always` choice is also supported). Questions: `{"answers": [["answer"]]}`.
+- Hermes permissions: `{"decision": "allow"}` or `{"decision": "deny"}` (mapped
+  to the offered ACP `outcome`), or a native ACP `{"outcome": ...}` object.
+  Questions (`elicitation/create` or `clarify`): `{"answer": "..."}` or
+  `{"answers": [["answer"]]}` (or a native `{"action": "accept", ...}`).
 
 Coding sessions use automatic approvals by default, including after resuming:
 
@@ -113,6 +117,11 @@ Coding sessions use automatic approvals by default, including after resuming:
   permission requests. The server enforces explicit deny rules before emitting
   requests, so those rules stay intact. Questions still go to the user. See
   [auto mode](https://opencode.ai/docs/permissions/#auto-mode).
+- **Hermes:** after `session/new` or `session/resume`, the adapter sets
+  `session/set_mode` to `dont_ask` (auto-approving session file edits except
+  sensitive paths such as `.env`, `.git` and `.ssh`). Dangerous commands and
+  sensitive edits still emit `session/request_permission`, and user questions
+  still reach the host via `elicitation/create` or `clarify`.
 
 Use current coding CLIs that support these modes. Unsupported configurations
 fail through the normal job error path. Requests that still reach `job_waiting`
