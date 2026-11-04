@@ -73,7 +73,8 @@ class App:
         self.agents = installed_agents() if agents is None else agents
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
         self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
-                               on_control=self._control, upload_dir=self.inbox)
+                               on_control=self._control, on_activity=self._activity, upload_dir=self.inbox)
+        self.open_window = lambda url, title: webbrowser.open(url)  # main() swaps in a pywebview window
         self.paused = False
         self._awake = asyncio.Event()  # set while not paused
         self._awake.set()
@@ -199,6 +200,8 @@ class App:
                 "type": "array", "description": "One list of answer strings per question, e.g. [[\"8080\"]].",
                 "items": {"type": "array", "items": {"type": "string"}}}}},
             lambda answers, job_id=None: jobs.answer_question(pick(job_id), answers))
+        self.tools.add("show_terminal", "Open a read-only window with a job's live activity (messages, tool calls, output).", {
+            "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: self._open_console(pick(job_id)))
         self.tools.add("stop_agent", "Stop a job. Confirm with the user first.", {
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
         return jobs
@@ -252,6 +255,8 @@ class App:
         elif msg["type"] == "resume" and self.paused:
             self.paused = False
             self._awake.set()
+        elif msg["type"] == "console" and self.current_job:
+            await self._open_console(self.current_job)
         elif msg["type"] == "quit":
             running = []
             if self.jobs is not None:
@@ -263,6 +268,19 @@ class App:
                                      ask={"action": "quit", "yes": "STOP AND QUIT", "no": "CANCEL"})
             elif self._main:
                 self._main.cancel()  # run() stops the jobs (their sessions are saved) and the face server
+
+    # --- the read-only console ----------------------------------------------
+    async def _open_console(self, job_id: str | None) -> dict:
+        if not job_id or self.jobs is None:
+            return {"error": "No job to show"}
+        agent = (await self.jobs.get_status(job_id)).get("agent", "agent")
+        self.open_window(f"{self.face.url}console?job={job_id}", f"{agent} - {job_id}")
+        return {"opened": job_id}
+
+    async def _activity(self, job_id: str, after: int | None) -> dict:
+        if self.jobs is None:
+            raise ValueError("No jobs")
+        return await self.jobs.activity(job_id, after)  # read only: never touches job control or voice events
 
     async def _forward_job_events(self) -> None:
         while True:
@@ -365,6 +383,11 @@ def main() -> None:
 
     # pywebview must own the main thread; the voice loop runs in a second one.
     ready = threading.Event()
+    def open_console(url: str, title: str) -> None:  # a second window, beside the mascot; closing it leaves the job
+        webview.create_window(title, url, width=640, height=420, x=max(0, x - 660), y=max(0, y), on_top=True)
+
+    app.open_window = open_console
+
     def voice() -> None:
         with contextlib.suppress(asyncio.CancelledError):
             asyncio.run(app.run(ready))

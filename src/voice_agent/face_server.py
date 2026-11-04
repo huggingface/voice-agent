@@ -17,7 +17,11 @@ Messages from the page:
   {"type": "forget", "path": "..."}                       the user removed a file from the context tray
   {"type": "pause"} / {"type": "resume"}                  from the right-click / Esc menu
   {"type": "quit", "confirm": bool}                       quit; confirm once the user agreed to stop running jobs
+  {"type": "console"}                                     SHOW TERMINAL in the menu: open the current job's console
 POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
+GET /console?job=<id>     a read-only console for one job; it polls
+GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool"}],
+                                          "next", "reset"?}   lines with a known id append to or replace that row
 """
 
 import json
@@ -38,9 +42,11 @@ class FaceServer:
                  on_user: Callable[[str, list[str]], Awaitable[None]] | None = None,
                  on_forget: Callable[[str], Awaitable[None]] | None = None,
                  on_control: Callable[[dict], Awaitable[None]] | None = None,
+                 on_activity: Callable[[str, int | None], Awaitable[dict]] | None = None,
                  upload_dir: Path | None = None):
         self.host, self.port, self.on_answer, self.on_user, self.on_forget = host, port, on_answer, on_user, on_forget
         self.on_control = on_control
+        self.on_activity = on_activity
         self.upload_dir = upload_dir
         self.clients: set[web.WebSocketResponse] = set()
         self.last: dict[str, dict] = {}  # latest message per type, replayed to a page that (re)connects
@@ -48,6 +54,8 @@ class FaceServer:
         self.app.router.add_get("/", lambda r: web.FileResponse(STATIC / "index.html"))
         self.app.router.add_get("/ws", self._ws)
         self.app.router.add_post("/upload", self._upload)
+        self.app.router.add_get("/console", lambda r: web.FileResponse(STATIC / "console.html"))
+        self.app.router.add_get("/activity", self._activity)
         self.app.router.add_static("/", STATIC)
         self._runner: web.AppRunner | None = None
 
@@ -91,10 +99,21 @@ class FaceServer:
                     await self.on_user(str(msg.get("text", "")), [str(p) for p in msg.get("paths", [])])
                 elif msg.get("type") == "forget" and self.on_forget and msg.get("path"):
                     await self.on_forget(str(msg["path"]))
-                elif msg.get("type") in ("pause", "resume", "quit") and self.on_control:
+                elif msg.get("type") in ("pause", "resume", "quit", "console") and self.on_control:
                     await self.on_control(msg)
         self.clients.discard(ws)
         return ws
+
+    async def _activity(self, request: web.Request) -> web.Response:
+        """New lines of one job's activity, for the console page (read only)."""
+        if self.on_activity is None or not request.query.get("job"):
+            raise web.HTTPNotFound()
+        after = request.query.get("after")  # an opaque cursor from the last reply's "next"
+        try:
+            data = await self.on_activity(request.query["job"], (int(after) if after.isdigit() else after) if after else None)
+        except ValueError as e:  # unknown job
+            return web.json_response({"error": str(e), "lines": []}, status=404)
+        return web.json_response(data)
 
     async def _upload(self, request: web.Request) -> web.Response:
         """Keep a copy of a file dropped in a plain browser (which hides real paths) and return its path."""

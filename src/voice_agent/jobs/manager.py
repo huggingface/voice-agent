@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from .backends import BACKENDS
 from .discovery import installed_agents
+from .trace import append_trace, plain, read_trace
 
 
 @dataclass
@@ -133,6 +134,14 @@ class JobManager:
             return {"jobs": [asdict(job) for job in self._jobs.values()]}
         return {**asdict(self._job(job_id)), "recent_activity": list(self._recent[job_id])}
 
+    async def activity(self, job_id: str, after: int | None = None) -> dict:
+        """Read-only public activity; ``after`` is the previous response's byte cursor."""
+        job = self._job(job_id)
+        if after is not None and (not isinstance(after, int) or after < 0):
+            raise ValueError("The activity cursor must be a nonnegative integer")
+        data = await asyncio.to_thread(read_trace, self.root, job_id, after)
+        return {"agent": job.agent, "state": job.state, "cwd": job.cwd, **data}
+
     async def send_followup(self, job_id: str, text: str) -> dict:
         if self._closed:
             raise RuntimeError("The job manager is closed")
@@ -215,8 +224,20 @@ class JobManager:
                     job.run_id = uuid.uuid4().hex
                     job.state = "running"
                     self._event(job, "job_progress", "Agent is working")
+                    append_trace(self.root, job.job_id, job.run_id, prompt, stream="you", entry_id="prompt")
 
+                tracing = False
+                assistant_id, assistant_text = None, ""
                 async def emit(kind: str, message: str = "", **extra: Any) -> None:
+                    nonlocal tracing, assistant_id, assistant_text
+                    if kind == "job_trace":
+                        tracing = True
+                        if extra.get("stream") == "assistant":
+                            ident = extra.get("entry_id")
+                            previous = assistant_text if ident == assistant_id and extra.get("append") else ""
+                            assistant_id, assistant_text = ident, (previous + plain(message))[:8000]
+                        append_trace(self.root, job.job_id, job.run_id, message, **extra)
+                        return  # console output never expands voice status or steals notifications
                     if "session_id" in extra:
                         job.session_id = extra.pop("session_id")
                     if kind == "job_waiting":
@@ -224,7 +245,8 @@ class JobManager:
                         job.request = extra.get("request")
                         if job.request:
                             self._requests.setdefault(job.job_id, {})[str(job.request["id"])] = job.request
-                    self._event(job, kind, message, **extra)
+                    self._event(job, kind, message, **extra,
+                                console_skip=tracing and kind == "job_progress")
 
                 result = await runner.run(prompt, job.cwd, job.session_id, emit)
                 if job.state == "stopping":
@@ -239,7 +261,13 @@ class JobManager:
                 # intermediate turns in the trace, without announcing "done".
                 if job.queued and job.state == "completed":
                     kind = "job_progress"
-                self._event(job, kind, result.get("message", "Agent turn finished"))
+                message = result.get("message", "Agent turn finished")
+                console = {}
+                if assistant_text.strip() and assistant_text.strip() == plain(message)[:8000].strip():
+                    # Keep the spoken/result summary, but do not repeat an
+                    # already captured final reply as a console status paragraph.
+                    console["console_message"] = "Turn failed" if job.state == "failed" else "Turn completed"
+                self._event(job, kind, message, **console)
                 if job.state == "failed":
                     job.queued.clear()
                     self._save()
