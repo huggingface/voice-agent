@@ -118,8 +118,8 @@
                            pre.hidden ? openRows.delete(d.dataset.key) : openRows.add(d.dataset.key) }
     d.append(more, pre)
   }
-  // how a follow-up reached the agent: the row's "delivery", updated in place as it moves along
-  const SENT = { queued: 'QUEUED', starting: 'SENDING', steering: 'SENDING', steered: 'SENT MID-TURN', started: 'SENT',
+  // how a follow-up reached the agent: the row's "delivery", updated in place; a plain send (started) has no tag
+  const SENT = { queued: 'QUEUED', starting: 'SENDING', steering: 'SENDING', steered: 'SENT MID-TURN',
                  interrupting: 'STOPPING TURN', interrupted_and_sent: 'RESENT AFTER STOP', failed: 'NOT DELIVERED', cancelled: 'CANCELLED' }
   const openRows = new Set()  // rows the user expanded stay open while their text streams in
   function render(d, l) {
