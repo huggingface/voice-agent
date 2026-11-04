@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VOICE AGENT - PR #10 - CLI discovery and questions</title>
+<style>
+  /* ---------- fonts (files in ./fonts, copied from the skill's assets/fonts) ---------- */
+  /* Leroy-template lettering for every drawing label. */
+  @font-face { font-family: "Routed Gothic"; src: url("fonts/routed-gothic.ttf"); unicode-range: U+0000-0030, U+0032-FFFF; }
+  @font-face { font-family: "Routed Gothic Narrow"; src: url("fonts/routed-gothic-narrow.ttf"); unicode-range: U+0000-0030, U+0032-FFFF; }
+  /* Leroy's plain "1" reads as "I" (API V1, T1). Borrow a flagged one. Delete these two
+     rules for a strictly period look on pages without versions or subscripts. */
+  @font-face { font-family: "Routed Gothic"; src: local("Helvetica Neue"), local("HelveticaNeue"), local("Arial"); unicode-range: U+0031; }
+  @font-face { font-family: "Routed Gothic Narrow"; src: local("Helvetica Neue"), local("HelveticaNeue"), local("Arial"); unicode-range: U+0031; }
+  /* IBM Selectric Letter Gothic: crew checklists only. */
+  @font-face { font-family: "Letter Gothic"; src: url("fonts/LetterGothicCode-R.ttf"); font-weight: 400; }
+  @font-face { font-family: "Letter Gothic"; src: url("fonts/LetterGothicCode-B.ttf"); font-weight: 700; }
+
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #fff; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @media print { html, body { background: none; } }
+
+  :root {
+    --ink: #000000;
+    --paper: #ffffff;   /* screen only; print is pure white (below) */
+    --type: "Iowan Old Style", "Iowan", Georgia, serif;
+    --leroy: "Routed Gothic Narrow", "Routed Gothic", sans-serif;
+    --selectric: "Letter Gothic", "Courier", monospace;
+  }
+  /* Must come after :root. A printed off-white tint is halftoned into dots. */
+  @media print { :root { --paper: #ffffff; } }
+
+  .page {
+    position: relative;
+    width: 210mm;
+    height: 297mm;
+    margin: 0 auto;
+    padding: 9mm 15mm 0 16mm;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--type);
+    font-size: 8pt;
+    line-height: 1.33;
+    letter-spacing: 0.055em;   /* the Selectric typewriter spacing */
+    overflow: hidden;
+  }
+
+  /* ---------- running head / foot ---------- */
+  .head { text-align: center; line-height: 1.25; }
+  .head .doc { font-weight: 700; font-size: 8.6pt; letter-spacing: 0.06em; }
+  .head .title { font-weight: 700; font-size: 8.6pt; letter-spacing: 0.08em; }
+  .head .part { margin-top: 2.2mm; font-size: 8.2pt; letter-spacing: 0.1em; }
+  .rule { height: 0; border-top: 1.5pt solid var(--ink); margin: 1.4mm -2mm 0; }
+
+  .foot { position: absolute; left: 16mm; right: 15mm; bottom: 8mm; }
+  .foot .rule { margin: 0 -2mm 1.6mm; }
+  .foot .sub { text-align: center; letter-spacing: 0.1em; font-size: 8.2pt; }
+  .foot .line { display: flex; align-items: baseline; justify-content: space-between; margin-top: 2.2mm; font-size: 8.2pt; }
+  .foot .fill { display: inline-block; border-bottom: 0.6pt solid var(--ink); text-align: center; padding: 0 1mm; font-size: 8.8pt; letter-spacing: 0.03em; }
+
+  /* ---------- section opener ---------- */
+  .opener { text-align: center; letter-spacing: 0.12em; margin: 3.4mm 0 2mm; line-height: 1.6; }
+
+  /* ---------- numbered paragraphs ---------- */
+  .para { display: grid; grid-template-columns: 19mm 1fr; position: relative; }
+  .para .num { letter-spacing: 0.08em; }
+  .para h2, .para h3 { margin: 0 0 0.8mm; font: inherit; font-weight: 400; letter-spacing: 0.08em; }
+  .para h3 { text-decoration: underline; text-underline-offset: 1.6pt; text-decoration-thickness: 0.5pt; letter-spacing: 0.06em; }
+  .para p { margin: 0 0 1mm; text-indent: 9mm; text-align: left; }
+  .para p.flush { text-indent: 0; }
+  .changebar { position: absolute; left: -9mm; width: 1.3mm; background: var(--ink); }
+  .nowrap { white-space: nowrap; }
+
+  /* ---------- figures ---------- */
+  figure { margin: 1.6mm 0 0; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figcaption { text-align: center; margin-top: 0.6mm; letter-spacing: 0.07em; }
+  figcaption .n { margin-right: 3mm; }
+
+  /* SVG units are millimetres on paper: a figure 180 units wide fills the 179 mm column. */
+  svg text { font-family: var(--leroy); fill: var(--ink); letter-spacing: 0.04px; }
+  svg .o    { fill: none; stroke: var(--ink); stroke-width: 0.42; stroke-linejoin: round; stroke-linecap: round; } /* object line */
+  svg .of   { fill: var(--paper); stroke: var(--ink); stroke-width: 0.42; stroke-linejoin: round; }               /* object, opaque */
+  svg .t    { fill: none; stroke: var(--ink); stroke-width: 0.17; stroke-linecap: round; }                        /* thin detail */
+  svg .hid  { fill: none; stroke: var(--ink); stroke-width: 0.22; stroke-dasharray: 1.3 0.7; }                     /* hidden */
+  svg .cl   { fill: none; stroke: var(--ink); stroke-width: 0.16; stroke-dasharray: 5 0.8 0.9 0.8; }               /* centerline */
+  svg .cut  { fill: none; stroke: var(--ink); stroke-width: 0.5; stroke-dasharray: 5 1 1 1; }                      /* section cut */
+  svg .ld   { fill: none; stroke: var(--ink); stroke-width: 0.16; marker-end: url(#nh-leader); }                   /* leader */
+  svg .dim  { fill: none; stroke: var(--ink); stroke-width: 0.16; marker-start: url(#nh-dim); }                    /* dimension half */
+  svg .w    { fill: none; stroke: var(--ink); stroke-width: 0.3; stroke-linejoin: round; }                         /* wire */
+  svg .wa   { fill: none; stroke: var(--ink); stroke-width: 0.3; stroke-linejoin: round; marker-end: url(#nh-arrow); } /* wire with arrow */
+  svg .box  { fill: var(--paper); stroke: var(--ink); stroke-width: 0.45; }
+  svg .panel{ fill: none; stroke: var(--ink); stroke-width: 0.3; stroke-dasharray: 2 1; }
+  svg .ev   { fill: none; stroke: var(--ink); stroke-width: 0.18; stroke-dasharray: 1 0.7; }                       /* timeline event */
+  svg .vid  { fill: url(#nh-hatch); stroke: var(--ink); stroke-width: 0.35; }                                      /* hatched bar */
+  svg .aud  { fill: var(--paper); stroke: var(--ink); stroke-width: 0.35; }                                        /* plain bar */
+  svg .gap  { fill: var(--paper); stroke: var(--ink); stroke-width: 0.35; stroke-dasharray: 0.6 0.5; }             /* dotted bar */
+  svg .grain{ fill: url(#nh-dots); stroke: var(--ink); stroke-width: 0.35; }                                       /* granular, powder, fill */
+  svg .dot  { fill: var(--ink); }
+  svg .lbl   { font-size: 2.35px; }                                         /* callouts, box titles */
+  svg .lbl-s { font-size: 2.05px; }                                         /* secondary lines, wire names */
+  svg .lbl-b { font-size: 2.5px; font-family: "Routed Gothic", sans-serif; } /* view titles, big letters */
+  svg .code  { font-size: 2.4px; font-family: "Routed Gothic", sans-serif; } /* figure code, bottom right */
+
+  /* ---------- lower band: data table + notice + checklist ---------- */
+  .lower { display: grid; grid-template-columns: 1fr 64mm; column-gap: 6mm; margin-top: 2.8mm; }
+  .tcap { text-align: center; letter-spacing: 0.07em; margin: 0 0 0.8mm; }
+  table { width: 100%; border-collapse: collapse; font-size: 7.3pt; line-height: 1.2; }
+  th, td { border: 0.6pt solid var(--ink); padding: 0.35mm 1.6mm; text-align: left; vertical-align: top; font-weight: 400; }
+  thead th { text-align: center; letter-spacing: 0.1em; padding: 0.5mm 1.6mm; }
+  td.v { white-space: nowrap; }
+
+  .notice { text-align: left; margin-bottom: 1.8mm; }
+  .notice .tag { display: block; text-align: center; letter-spacing: 0.18em; font-weight: 700; text-decoration: underline; text-underline-offset: 1.6pt; text-decoration-thickness: 0.6pt; margin-bottom: 0.8mm; }
+  .notice p { margin: 0; font-size: 7.4pt; line-height: 1.28; }
+
+  .card { border: 0.8pt solid var(--ink); font-family: var(--selectric); font-size: 7.1pt; line-height: 1.3; letter-spacing: 0; }
+  .card .bar { background: var(--ink); color: var(--paper); font-weight: 700; padding: 0.5mm 1.8mm; display: flex; justify-content: space-between; }
+  .card ol { list-style: none; margin: 0; padding: 0.8mm 1.8mm 1mm; }
+  .card li { display: grid; grid-template-columns: 3.2mm 1fr; white-space: pre; }
+
+  /* black thumb tab, bleeds off the trim edge */
+  .tab { position: absolute; right: 0; top: 112mm; width: 8.5mm; height: 17mm; background: var(--ink); color: var(--paper);
+    font-family: "Routed Gothic", sans-serif; font-size: 8pt; letter-spacing: 0.08em; display: flex; align-items: center; justify-content: center; }
+
+svg .existing {fill:#fff;stroke:#000;stroke-width:.25}
+svg .changed {fill:#fff;stroke:#000;stroke-width:.5}
+svg .flow {fill:none;stroke:#000;stroke-width:.5;marker-end:url(#nh-arrow)}
+svg .signal {fill:none;stroke:#000;stroke-width:.25;stroke-dasharray:1 .7;marker-end:url(#nh-arrow)}
+svg .tagbox {fill:#000;stroke:none}
+svg .tagtext {fill:#fff;font-size:2.05px}
+svg .callout {fill:#fff;stroke:#000;stroke-width:.25}
+.kind {background:#000;color:#fff;padding:.3mm 1.5mm;margin-left:2mm}
+.foot .line {font-size:6.6pt;line-height:1.3}
+</style>
+</head>
+<body>
+
+<!-- Shared drawing defs: every figure on the page uses these ids. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="nh-leader" viewBox="0 0 6 4" refX="5.6" refY="2" markerWidth="2.1" markerHeight="1.05" markerUnits="userSpaceOnUse" orient="auto" preserveAspectRatio="none"><path d="M0,0 L6,2 L0,4 Z" fill="#000"/></marker>
+    <marker id="nh-arrow" viewBox="0 0 6 4" refX="5.6" refY="2" markerWidth="2.4" markerHeight="1.3" markerUnits="userSpaceOnUse" orient="auto" preserveAspectRatio="none"><path d="M0,0 L6,2 L0,4 Z" fill="#000"/></marker>
+    <marker id="nh-dim" viewBox="0 0 6 4" refX="0" refY="2" markerWidth="2.2" markerHeight="0.95" markerUnits="userSpaceOnUse" orient="auto" preserveAspectRatio="none"><path d="M6,0 L0,2 L6,4 Z" fill="#000"/></marker>
+    <pattern id="nh-hatch" width="1.1" height="1.1" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="1.1" stroke="#000" stroke-width="0.2"/></pattern>
+    <pattern id="nh-bp" width="1.4" height="1.4" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="0.7" height="1.4" fill="#000"/></pattern>
+    <pattern id="nh-dots" width="1.3" height="1.3" patternUnits="userSpaceOnUse"><circle cx="0.32" cy="0.32" r="0.15" fill="#000"/><circle cx="0.97" cy="0.97" r="0.15" fill="#000"/></pattern>
+  </defs>
+</svg>
+
+<div class="page">
+
+<header class="head">
+ <div class="doc">VOICE AGENT - PR #10 <span class="kind">NEW FEATURE</span></div>
+ <div class="title">CLI DISCOVERY AND ORDINARY QUESTION REPLIES</div>
+ <div class="part">BACKEND APIS - NO PERMISSION APPROVAL TOOL</div><div class="rule"></div>
+</header><div class="tab">CLI</div>
+<div class="opener">CHECK INSTALLATION - ANSWER QUESTIONS - KEEP COMPLETION</div>
+<section class="para"><div class="num">1</div><div><h2>INTRODUCTION.</h2><p>The backend reports installed agents without starting a process, and rejects a missing
+CLI before creating a job. A question-only reply method lets the voice host answer ordinary
+questions while preserving the separate permission-decision path.</p></div></section>
+<figure><svg viewBox="0 0 180 94" role="img" aria-label="CLI discovery, job manager question guard and native backend replies">
+ <rect class="panel" x="53" y="2" width="126" height="71"/><text class="lbl-s" x="56" y="6">SRC/VOICE_AGENT/JOBS/</text>
+ <rect class="changed" x="59" y="11" width="57" height="15"/>
+ <rect class="tagbox" x="106" y="7" width="10" height="4"/><text class="tagtext" x="111" y="10" text-anchor="middle">NEW</text>
+ <text class="lbl" x="87.5" y="17" text-anchor="middle">DISCOVERY.INSTALLED_AGENTS()</text>
+ <text class="lbl-s" x="87.5" y="22" text-anchor="middle">PASSIVE FILE / EXECUTABLE LOOKUP</text>
+ <circle class="callout" cx="54" cy="10" r="2.1"/><text class="lbl-s" x="54" y="10.7" text-anchor="middle">1</text>
+ <path class="existing" d="M136,14 V24 A20,2 0 0 0 176,24 V14"/><ellipse class="existing" cx="156" cy="14" rx="20" ry="2"/>
+ <text class="lbl-s" x="156" y="19" text-anchor="middle">PATH / SDK FILES</text><text class="lbl-s" x="156" y="23" text-anchor="middle">EXISTING CLI EXECUTABLES</text>
+ <line class="flow" x1="116" y1="19" x2="135.5" y2="19"/>
+ <rect class="existing" x="3" y="39" width="39" height="22"/>
+ <text class="lbl" x="22.5" y="45" text-anchor="middle">VOICE HOST</text><text class="lbl-s" x="22.5" y="50" text-anchor="middle">STARTUP / TOOLS</text><text class="lbl-s" x="22.5" y="56" text-anchor="middle">CC/NEXT - SEPARATE CHANGE</text>
+ <line class="flow" x1="42" y1="45" x2="59" y2="45"/><text class="lbl-s" x="44" y="42">CALLS</text>
+ <rect class="changed" x="59" y="36" width="57" height="35"/>
+ <rect class="tagbox" x="106" y="32" width="10" height="4"/><text class="tagtext" x="111" y="35" text-anchor="middle">MOD</text>
+ <text class="lbl" x="87.5" y="42" text-anchor="middle">JOBMANAGER</text>
+ <text class="lbl-s" x="87.5" y="49" text-anchor="middle">START: REJECT MISSING CLI</text>
+ <text class="lbl-s" x="87.5" y="56" text-anchor="middle">ANSWER_QUESTION: TYPE GUARD</text>
+ <text class="lbl-s" x="87.5" y="63" text-anchor="middle">LATE ACK: KEEP TERMINAL STATE</text>
+ <circle class="callout" cx="54" cy="34" r="2.1"/><text class="lbl-s" x="54" y="34.7" text-anchor="middle">2</text>
+ <line class="flow" x1="87.5" y1="36" x2="87.5" y2="26.5"/><text class="lbl-s" x="92" y="31">LOOKUP</text>
+ <rect class="changed" x="134" y="39" width="42" height="24"/>
+ <rect class="tagbox" x="166" y="35" width="10" height="4"/><text class="tagtext" x="171" y="38" text-anchor="middle">MOD</text>
+ <text class="lbl" x="155" y="45" text-anchor="middle">BACKENDS.PY</text><text class="lbl-s" x="155" y="51" text-anchor="middle">OPENCODE / CODEX</text><text class="lbl-s" x="155" y="57" text-anchor="middle">REPLIES / QUESTION TEXT</text>
+ <circle class="callout" cx="129" cy="36" r="2.1"/><text class="lbl-s" x="129" y="36.7" text-anchor="middle">3</text>
+ <line class="flow" x1="116" y1="45" x2="133.5" y2="45"/><text class="lbl-s" x="120" y="42">RPC</text>
+ <line class="signal" x1="134" y1="58" x2="116.5" y2="58"/><line class="signal" x1="59" y1="67" x2="22" y2="67"/>
+ <line class="signal" x1="22" y1="67" x2="22" y2="61.5"/><text class="lbl-s" x="27" y="65">QUESTION / STATE EVENTS</text>
+ <path class="existing" d="M134,79 V87 A21,2 0 0 0 176,89 V81"/><ellipse class="existing" cx="155" cy="79" rx="21" ry="2"/>
+ <text class="lbl-s" x="155" y="84" text-anchor="middle">JOBS.JSON / WORKSPACES</text>
+ <path class="wa" d="M100,71 V83 H133.5"/>
+ <text class="lbl-s" x="3" y="79">LEGEND: THIN = EXISTING</text><text class="lbl-s" x="3" y="84">HEAVY + NEW / MOD = ADDED / CHANGED</text><text class="lbl-s" x="3" y="89">DASHED = EVENT</text>
+ <text class="code" x="178" y="93" text-anchor="end">CLI-501A</text>
+</svg><figcaption><span class="n">Figure 1.</span>Backend APIs and Their Separate Voice-Host Consumer</figcaption></figure>
+<section class="para" style="margin-top:2.2mm"><div class="num">2</div><div><h2>HOW IT WORKS.</h2><p>(1) Discover registered agent executables, including SDK Claude. (2) Reject missing
+starts before workspace creation; allow question replies only for a pending question.
+(3) Preserve native reply formats and retain completion if a reply acknowledgment arrives late.</p></div></section>
+<figure><svg viewBox="0 0 180 56" role="img" aria-label="Question-only guard rejects approvals; terminal job state survives a late reply acknowledgment">
+ <text class="lbl-b" x="3" y="5">DETAIL A - QUESTION TYPE GATES THE REPLY</text>
+ <rect class="existing" x="3" y="14" width="36" height="12"/><text class="lbl-s" x="21" y="21" text-anchor="middle">CURRENT PENDING REQUEST</text>
+ <line class="flow" x1="39" y1="20" x2="64" y2="20"/>
+ <path class="changed" d="M64,20 82,10 100,20 82,30 Z"/>
+ <text class="lbl-s" x="82" y="19" text-anchor="middle">QUESTION</text><text class="lbl-s" x="82" y="23" text-anchor="middle">TYPE?</text>
+ <rect class="tagbox" x="92" y="7" width="10" height="4"/><text class="tagtext" x="97" y="10" text-anchor="middle">NEW</text>
+ <line class="flow" x1="100" y1="20" x2="125.5" y2="20"/><text class="lbl-s" x="108" y="17">YES</text>
+ <rect class="changed" x="126" y="14" width="50" height="12"/>
+ <rect class="tagbox" x="166" y="10" width="10" height="4"/><text class="tagtext" x="171" y="13" text-anchor="middle">NEW</text>
+ <text class="lbl-s" x="151" y="19" text-anchor="middle">ANSWER GROUPS / NATIVE IDS</text><text class="lbl-s" x="151" y="23" text-anchor="middle">RESPOND_TO_REQUEST</text>
+ <path class="flow" d="M82,30 V45 H58.5"/><text class="lbl-s" x="86" y="38">NO</text>
+ <rect class="changed" x="3" y="39" width="55" height="12"/>
+ <rect class="tagbox" x="48" y="35" width="10" height="4"/><text class="tagtext" x="53" y="38" text-anchor="middle">NEW</text>
+ <text class="lbl-s" x="30.5" y="44" text-anchor="middle">VALUEERROR - NO REPLY RPC</text><text class="lbl-s" x="30.5" y="48" text-anchor="middle">APPROVAL PATH REMAINS SEPARATE</text>
+ <line class="signal" x1="151" y1="26" x2="151" y2="39"/><text class="lbl-s" x="154" y="32">LATE ACK</text>
+ <rect class="changed" x="126" y="39" width="50" height="12"/>
+ <rect class="tagbox" x="116" y="39" width="10" height="4"/><text class="tagtext" x="121" y="42" text-anchor="middle">MOD</text>
+ <text class="lbl-s" x="151" y="44" text-anchor="middle">TURN ALREADY FINISHED?</text><text class="lbl-s" x="151" y="48" text-anchor="middle">KEEP TERMINAL STATE</text>
+ <text class="code" x="178" y="55" text-anchor="end">CLI-502A</text>
+</svg><figcaption><span class="n">Figure 2.</span>Question Replies Cannot Answer Permission Requests</figcaption></figure>
+<div class="lower"><div><section class="para"><div class="num">3</div><div><h2>DATA.</h2></div></section>
+ <div class="tcap">Table 1. Validation and Limits</div><table><thead><tr><th>Item</th><th>Result / behavior</th></tr></thead><tbody>
+ <tr><td>Discovery process launches</td><td>0</td></tr>
+ <tr><td>Answer groups</td><td>1 per question</td></tr>
+ <tr><td>Approval replies through this API</td><td>0; type guard rejects them</td></tr>
+ <tr><td>Offline checks</td><td>7 passing</td></tr>
+ <tr><td>Native OpenCode control check</td><td>1.19.5 - HTTP / SSE</td></tr>
+ <tr><td>Probe model execution</td><td>none - noReply=true</td></tr>
+ </tbody></table></div><div>
+ <div class="notice"><span class="tag">NOTE</span><p>Executable discovery checks installation only. Login,
+ CLI versions and optional protocol dependencies are checked when a backend connects.</p></div>
+ <div class="card"><div class="bar"><span>INTEGRATION CHECK</span><span>HOST</span></div><ol>
+ <li><span>1</span><span>Discover installed_agents()</span></li>
+ <li><span>2</span><span>Pass names to voice host</span></li>
+ <li><span>3</span><span>Relay question text</span></li>
+ <li><span>4</span><span>Call answer_question()</span></li>
+ <li><span>5</span><span>Keep approvals on buttons</span></li>
+ </ol></div></div></div>
+<footer class="foot"><div class="rule"></div><div class="sub">DIFF: JOBS/ - TEST_JOBS.PY - DOCS/JOBS.MD</div>
+ <div class="line">PR #10 - cx/cli-discovery - opened 4 Nov 2026 - last commit 4 Nov 2026 - 3 commits, +164 / -10</div></footer>
+
+</div>
+
+<script>
+  // Fit check: room left between the last content block and the footer.
+  // .page hides overflow, so without this an overfull page fails silently.
+  // render.sh prints the result from <html data-fit>.
+  document.fonts.ready.then(() => {
+    const page = document.querySelector('.page')
+    const foot = page.querySelector('.foot')
+    let bottom = 0
+    for (const el of page.children) {
+      if (el === foot || el.classList.contains('tab')) continue
+      bottom = Math.max(bottom, el.getBoundingClientRect().bottom)
+    }
+    const free = (foot.getBoundingClientRect().top - bottom) * 25.4 / 96
+    document.documentElement.dataset.fit = free >= 0 ? `ok, ${free.toFixed(1)} mm free above the footer` : `OVERFLOW by ${(-free).toFixed(1)} mm`
+  })
+</script>
+</body>
+</html>
