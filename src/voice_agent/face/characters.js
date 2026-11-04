@@ -1,7 +1,6 @@
 // Pixel characters. Each letter of a map is a colour from `pal`; '.' is empty.
 // claude and codex come from the claude-talking prototype. hug, mumble, pip and hoot are the shortlisted default
-// mascots (issue #6); hf is the earlier default, variation A2;
-// opencode is a placeholder until we draw a proper one.
+// mascots (issue #6); opencode is a placeholder until we draw a proper one.
 // mouth: a dark rect at (cx, y) in map pixels; shapes[level] = [width, height] for levels 0..3.
 // eyes / arms: which map letters blink and glance / go up when the mascot is picked up ('' = none).
 // eyeBg: the map letter painted behind an eye (default '#', the body).
@@ -85,23 +84,6 @@ const CHARS = {
       '....gg......gg....',
     ],
     mouth: { cx: 90, y: 62, shapes: [[0,  0],  [20,  8],  [24,  14],  [28,  20]], color: '#ea580c' },
-  },
-  hf: {
-    // flat, Clawd-style HF mascot: no legs, softly rounded corners, orange hands
-    name: 'Hugging Face', cell: [10, 10], eyes: 'k', arms: 'h',
-    pal: { '#': '#ffd21e', h: '#ff9d0b', k: '#3a3b45' },
-    map: [
-      '.....########.....',
-      '....##########....',
-      '...###k####k###...',
-      '...###k####k###...',
-      '.hh############hh.',
-      '.hh############hh.',
-      '....##########....',
-      '.....########.....',
-    ],
-    // closed: a thin smile bar; talking opens it downwards
-    mouth: { cx: 90, y: 52, shapes: [[30, 6], [30, 10], [30, 14], [30, 18]], color: '#3a3b45' },
   },
   claude: {
     name: 'Claude Code', cell: [10, 20], eyes: 'k', arms: 'LR',

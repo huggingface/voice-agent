@@ -38,7 +38,7 @@ Ask before stopping a job."""
 
 AGENTS = ["claude", "codex", "opencode"]
 HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
-MASCOTS = ("hug", "mumble", "pip", "hoot", "hf")  # default mascots in face/characters.js; hf is the earlier A2
+MASCOTS = ("hug", "mumble", "pip", "hoot")  # default mascots in face/characters.js
 
 
 class App:
