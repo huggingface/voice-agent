@@ -28,6 +28,8 @@ from typing import Awaitable, Callable
 
 from aiohttp import WSMsgType, web
 
+from .console import ActivityConsole
+
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "face"
 
@@ -38,6 +40,7 @@ class FaceServer:
                  on_user: Callable[[str, list[str]], Awaitable[None]] | None = None,
                  on_forget: Callable[[str], Awaitable[None]] | None = None,
                  on_control: Callable[[dict], Awaitable[None]] | None = None,
+                 on_trace: Callable[[str, int | None], Awaitable[dict]] | None = None,
                  upload_dir: Path | None = None):
         self.host, self.port, self.on_answer, self.on_user, self.on_forget = host, port, on_answer, on_user, on_forget
         self.on_control = on_control
@@ -48,6 +51,7 @@ class FaceServer:
         self.app.router.add_get("/", lambda r: web.FileResponse(STATIC / "index.html"))
         self.app.router.add_get("/ws", self._ws)
         self.app.router.add_post("/upload", self._upload)
+        self.console = ActivityConsole(self.app, on_trace)
         self.app.router.add_static("/", STATIC)
         self._runner: web.AppRunner | None = None
 

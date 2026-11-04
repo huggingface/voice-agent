@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from .backends import BACKENDS
 from .discovery import installed_agents
+from .trace import append_trace, read_trace
 
 
 @dataclass
@@ -133,6 +134,12 @@ class JobManager:
             return {"jobs": [asdict(job) for job in self._jobs.values()]}
         return {**asdict(self._job(job_id)), "recent_activity": list(self._recent[job_id])}
 
+    async def console_data(self, job_id: str, after: int | None = None) -> dict:
+        job = self._job(job_id)
+        data = await asyncio.to_thread(read_trace, self.root, job_id, after)
+        data["job"] = {key: getattr(job, key) for key in ("job_id", "agent", "task", "cwd", "state")}
+        return data
+
     async def send_followup(self, job_id: str, text: str) -> dict:
         if self._closed:
             raise RuntimeError("The job manager is closed")
@@ -217,6 +224,9 @@ class JobManager:
                     self._event(job, "job_progress", "Agent is working")
 
                 async def emit(kind: str, message: str = "", **extra: Any) -> None:
+                    if kind == "job_trace":
+                        append_trace(self.root, job.job_id, job.run_id, message, **extra)
+                        return  # console output never expands voice status or steals notifications
                     if "session_id" in extra:
                         job.session_id = extra.pop("session_id")
                     if kind == "job_waiting":

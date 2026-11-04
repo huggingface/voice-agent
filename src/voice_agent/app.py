@@ -30,6 +30,8 @@ When the user asks for something to be built or changed, call start_agent at onc
 don't ask for details first, the coding agent can ask. Use Claude Code unless the user names another agent.
 Keep spoken answers short: one or two sentences. Tools return at once; jobs keep running in the background.
 When asked how a job is going, call get_status and summarise it in plain words.
+When asked to show a coding agent's terminal or activity, call show_terminal. It opens a read-only
+activity log; instructions still go through you, and closing the view leaves the job running.
 Messages marked [background event] come from the system, not the user: tell the user briefly what happened.
 When a job is done, say where the result is and use display to show a link, or open_artifact to open it.
 When a job needs permission, say what it wants to do and ask the user to click Allow or Deny in the bubble;
@@ -73,7 +75,7 @@ class App:
         self.agents = installed_agents() if agents is None else agents
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
         self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
-                               on_control=self._control, upload_dir=self.inbox)
+                               on_control=self._control, on_trace=self._console_data, upload_dir=self.inbox)
         self.paused = False
         self._awake = asyncio.Event()  # set while not paused
         self._awake.set()
@@ -113,6 +115,9 @@ class App:
         return send
 
     # --- tools -----------------------------------------------------------
+    async def _console_data(self, job_id: str, after: int | None) -> dict:
+        return await self.jobs.console_data(job_id, after)
+
     def _add_display_tools(self) -> None:
         async def display(text: str, links: list[dict] | None = None) -> dict:
             await self.face.send(type="bubble", text=text, links=links or [])
@@ -185,12 +190,25 @@ class App:
                 await self.face.send(type="identity", who=agent)  # the agent is back at work
             return result
 
+        async def show_terminal(job_id: str | None = None) -> dict:
+            chosen = pick(job_id)
+            if not chosen:
+                return {"error": "There is no current job. Start one or specify a job id."}
+            await jobs.get_status(chosen)  # validate before opening a browser
+            url = self.face.console.url(self.face.url, chosen)
+            opened = await asyncio.to_thread(webbrowser.open, url, new=1)
+            # Keep the local viewer capability out of the voice conversation.
+            return {"opened": bool(opened), "job_id": chosen, "read_only": True}
+
         self.tools.add("start_agent", "Start a coding agent on a task in the background. Returns a job id at once.", {
             "type": "object", "required": ["agent", "task"], "properties": {
                 "agent": {"type": "string", "enum": AGENTS}, "task": {"type": "string"},
                 "cwd": {"type": "string", "description": "Optional working folder."}}}, start_agent)
         self.tools.add("get_status", "Recent progress of a job: state, latest actions, files.", {
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.get_status(pick(job_id)))
+        self.tools.add("show_terminal", "Open a read-only live coding activity view in the user's browser. "
+                       "Closing it does not stop the job.", {
+            "type": "object", "properties": {"job_id": job_id}}, show_terminal)
         self.tools.add("send_followup", "Send a follow-up instruction to a job.", {
             "type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}},
             send_followup)

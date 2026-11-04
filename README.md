@@ -29,6 +29,11 @@ the mascot to write instead of speaking; Enter sends, Shift+Enter adds a line, E
 Right-click the mascot (or press Esc) for Pause and Quit: paused, the mic and the voice session are off while
 coding jobs keep working; click the mascot to wake it. Quit asks first if a job is still running.
 
+Say **"show the terminal"** (or type it) to open an experimental live activity view for the current job
+in your browser. It shows agent messages, tool calls and captured output; closing it leaves the job running.
+It is read-only: give instructions through the voice agent. Earlier jobs may have only saved progress;
+large entries and the displayed history are bounded. This is an activity log, not the coding CLI's interactive terminal.
+
 Options: `--mascot pip` picks the mascot (`hug`, the default, `mumble`, `pip` or `hoot`);
 `--size 1.5` (or `0.7`) scales it; `--keyboard` adds a small key to click for typing;
 `--no-window` shows it in your browser instead;
@@ -56,7 +61,7 @@ speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/
 ## Contracts
 
 **Tools** (all return at once): `start_agent(agent, task, cwd?)`, `get_status(job_id?)`,
-`send_followup(text, job_id?)`, `stop_agent(job_id?)`, `display(text, links?)`, `open_artifact(target)`.
+`send_followup(text, job_id?)`, `stop_agent(job_id?)`, `show_terminal(job_id?)`, `display(text, links?)`, `open_artifact(target)`.
 `job_id` defaults to the current job, so the model never has to invent one.
 
 **Jobs** (`voice_agent.jobs.JobManager`): async `start_agent`, `get_status`, `send_followup`, `stop_agent`, and
