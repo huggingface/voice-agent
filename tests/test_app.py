@@ -12,6 +12,9 @@ class FakeJobs:
     async def get_status(self, job_id=None):
         return {"jobs": self.jobs}
 
+    async def answer_question(self, job_id, answers):
+        return {"answered": answers}
+
     async def start_agent(self, agent, task, cwd=None):
         raise AssertionError("must not start an agent that isn't installed")
 
@@ -28,6 +31,7 @@ def test_agents_and_turn_end():
             sent.append(msg["who"])
         app.face.send = send
         assert "error" in await app.tools.call("start_agent", {"agent": "codex", "task": "x"})
+        assert await app.tools.call("answer_question", {"job_id": "b", "answers": [["8080"]]}) == {"answered": [["8080"]]}
         await app._home_unless_busy("a")   # codex still works: show codex
         jobs.jobs[1]["state"] = "completed"
         await app._home_unless_busy("a")   # nothing at work: back to the default mascot

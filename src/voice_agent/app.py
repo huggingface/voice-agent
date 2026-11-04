@@ -32,7 +32,8 @@ When asked how a job is going, call get_status and summarise it in plain words.
 Messages marked [background event] come from the system, not the user: tell the user briefly what happened.
 When a job is done, say where the result is and use display to show a link, or open_artifact to open it.
 When a job needs permission, say what it wants to do and ask the user to click Allow or Deny in the bubble;
-you cannot answer permission requests yourself.
+you cannot answer permission requests yourself. When a job asks a question, read it to the user and pass
+their answer on with answer_question.
 When the user shares files or a screenshot, pass their full paths to the coding agent in the task or a follow-up.
 Ask before stopping a job."""
 
@@ -188,6 +189,11 @@ class App:
         self.tools.add("send_followup", "Send a follow-up instruction to a job.", {
             "type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}},
             send_followup)
+        self.tools.add("answer_question", "Pass the user's answer to a question a job asked (not a permission request).", {
+            "type": "object", "required": ["answers"], "properties": {"job_id": job_id, "answers": {
+                "type": "array", "description": "One list of answer strings per question, e.g. [[\"8080\"]].",
+                "items": {"type": "array", "items": {"type": "string"}}}}},
+            lambda answers, job_id=None: jobs.answer_question(pick(job_id), answers))
         self.tools.add("stop_agent", "Stop a job. Confirm with the user first.", {
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
         return jobs
