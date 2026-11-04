@@ -118,8 +118,9 @@
                            pre.hidden ? openRows.delete(d.dataset.key) : openRows.add(d.dataset.key) }
     d.append(more, pre)
   }
-  // how a follow-up reached the agent (the trace row's title, from jobs.steer_agent / jobs.queue_followup)
-  const SENT = { steered: 'SENT MID-TURN', queued: 'QUEUED', interrupted_and_sent: 'RESENT AFTER STOP' }
+  // how a follow-up reached the agent: the row's "delivery", updated in place as it moves along
+  const SENT = { queued: 'QUEUED', starting: 'SENDING', steering: 'SENDING', steered: 'SENT MID-TURN', started: 'SENT',
+                 interrupting: 'STOPPING TURN', interrupted_and_sent: 'RESENT AFTER STOP', failed: 'NOT DELIVERED', cancelled: 'CANCELLED' }
   const openRows = new Set()  // rows the user expanded stay open while their text streams in
   function render(d, l) {
     d.className = 'l ' + (l.kind || 'message'); d.textContent = ''
@@ -130,8 +131,8 @@
     } else if (l.kind === 'output') {
       const lines = text.split('\n'), long = lines.length > 4 || text.length > 400
       collapsible(d, long ? lines.slice(0, 3).join('\n').slice(0, 300) : text, long ? text : '', n => `ALL ${n} LINES`)
-    } else if (l.kind === 'you' && SENT[l.tool]) {
-      const b = document.createElement('b'); b.textContent = SENT[l.tool]; d.append(b, text)
+    } else if (l.kind === 'you' && SENT[l.delivery]) {
+      const b = document.createElement('b'); b.textContent = SENT[l.delivery]; d.append(b, text)
     } else if (l.kind === 'ask') d.textContent = `? ${text} - answer in the mascot's bubble`
     else if (l.kind === 'status' && lastMessage && text.trim() && lastMessage.trim().endsWith(text.trim())) d.textContent = 'TURN FINISHED'
     else if (l.kind === 'message' || !l.kind) { d.innerHTML = markdown(text); lastMessage = text }
