@@ -341,10 +341,13 @@ def main() -> None:
 
 
 class WindowApi:
-    """Called from the page: the mascot moves its own window while it is dragged (so it can animate)."""
+    """Called from the page: the mascot moves its own window while it is dragged (so it can animate),
+    and says where its visible parts are, so the rest of the window lets clicks through."""
 
     def __init__(self):
         self._window = None
+        self._rects: list[list[float]] = []
+        self._watching = False
 
     def window_position(self) -> list[int]:
         return [self._window.x, self._window.y]
@@ -369,6 +372,34 @@ class WindowApi:
             native.makeFirstResponder_(BrowserView.instances[self._window.uid].webview)
 
         AppHelper.callAfter(focus)
+
+    def set_hit_rects(self, rects: list[list[float]]) -> None:
+        """The page's visible parts, [x, y, w, h] in window points from the top left. On macOS, clicks anywhere
+        else in the transparent window go through to whatever is behind it."""
+        self._rects = rects
+        if sys.platform == "darwin" and not self._watching:
+            self._watching = True
+            threading.Thread(target=self._click_through, daemon=True).start()
+
+    def _click_through(self) -> None:
+        import AppKit
+        from PyObjCTools import AppHelper
+        state = {"ignoring": None}
+
+        def check():  # on the main thread
+            native = self._window.native
+            if native is None or AppKit.NSEvent.pressedMouseButtons():  # never switch in the middle of a drag
+                return
+            f, m = native.frame(), AppKit.NSEvent.mouseLocation()
+            x, y = m.x - f.origin.x, f.origin.y + f.size.height - m.y
+            ignore = not any(rx <= x <= rx + rw and ry <= y <= ry + rh for rx, ry, rw, rh in self._rects)
+            if ignore != state["ignoring"]:
+                native.setIgnoresMouseEvents_(ignore)
+                state["ignoring"] = ignore
+
+        while True:  # the page can't see the mouse once the window ignores it, so poll natively
+            time.sleep(0.05)
+            AppHelper.callAfter(check)
 
 
 if __name__ == "__main__":

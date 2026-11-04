@@ -309,6 +309,19 @@
     addFiles(paths, dropAt)
   })
 
+  // --- click-through: the app is told where the visible parts are; clicks elsewhere reach the desktop (macOS) ---
+  let lastHits = ''
+  function reportHits() {
+    if (!api() || !api().set_hit_rects) return
+    const k = (190 * size) / svg.getBoundingClientRect().width  // CSS px to window points, whatever zoom does to rects
+    const parts = [svg, ...document.querySelectorAll('.bub, .tray:not([hidden]), .ctx:not([hidden]), .key:not([hidden]), .fly')]
+    const hits = parts.map(e => e.getBoundingClientRect()).filter(r => r.width && r.height)
+      .map(r => [r.x * k - 4, r.y * k - 4, r.width * k + 8, r.height * k + 8].map(Math.round))
+    const json = JSON.stringify(hits)
+    if (json !== lastHits) { lastHits = json; api().set_hit_rects(hits) }
+  }
+  setInterval(reportHits, 250)  // cheap, and catches bubbles, the tray and the swallow animation alike
+
   // --- state from the local service -------------------------------------
   let ws
   function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)) }
