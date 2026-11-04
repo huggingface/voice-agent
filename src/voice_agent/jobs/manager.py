@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from .backends import BACKENDS
 from .discovery import installed_agents
+from .trace import append_trace, read_trace
 
 
 @dataclass
@@ -133,6 +134,14 @@ class JobManager:
             return {"jobs": [asdict(job) for job in self._jobs.values()]}
         return {**asdict(self._job(job_id)), "recent_activity": list(self._recent[job_id])}
 
+    async def activity(self, job_id: str, after: int | None = None) -> dict:
+        """Read-only public activity; ``after`` is the previous response's byte cursor."""
+        job = self._job(job_id)
+        if after is not None and (not isinstance(after, int) or after < 0):
+            raise ValueError("The activity cursor must be a nonnegative integer")
+        data = await asyncio.to_thread(read_trace, self.root, job_id, after)
+        return {"agent": job.agent, "state": job.state, "cwd": job.cwd, **data}
+
     async def send_followup(self, job_id: str, text: str) -> dict:
         if self._closed:
             raise RuntimeError("The job manager is closed")
@@ -215,8 +224,15 @@ class JobManager:
                     job.run_id = uuid.uuid4().hex
                     job.state = "running"
                     self._event(job, "job_progress", "Agent is working")
+                    append_trace(self.root, job.job_id, job.run_id, prompt, stream="you", entry_id="prompt")
 
+                tracing = False
                 async def emit(kind: str, message: str = "", **extra: Any) -> None:
+                    nonlocal tracing
+                    if kind == "job_trace":
+                        tracing = True
+                        append_trace(self.root, job.job_id, job.run_id, message, **extra)
+                        return  # console output never expands voice status or steals notifications
                     if "session_id" in extra:
                         job.session_id = extra.pop("session_id")
                     if kind == "job_waiting":
@@ -224,7 +240,8 @@ class JobManager:
                         job.request = extra.get("request")
                         if job.request:
                             self._requests.setdefault(job.job_id, {})[str(job.request["id"])] = job.request
-                    self._event(job, kind, message, **extra)
+                    self._event(job, kind, message, **extra,
+                                console_skip=tracing and kind == "job_progress")
 
                 result = await runner.run(prompt, job.cwd, job.session_id, emit)
                 if job.state == "stopping":

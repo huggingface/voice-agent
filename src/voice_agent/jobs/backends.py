@@ -10,6 +10,27 @@ import signal
 import uuid
 
 
+def _public_text(content):
+    """Only public text/content blocks, never reasoning, images or binary data."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(filter(None, (_public_text(value) for value in content)))
+    if isinstance(content, dict):
+        kind = content.get("type")
+        if kind == "text":
+            return content.get("text", "")
+        if kind == "content":  # ACP wraps public output content
+            return _public_text(content.get("content"))
+        if kind == "diff":
+            return f"{content.get('path', '')}\n--- before\n{content.get('oldText') or ''}\n+++ after\n{content.get('newText') or ''}"
+    return ""
+
+
+def _arguments(value):
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+
+
 class Process:
     """Own only subprocesses created here; never use saved PIDs on restart."""
 
@@ -133,13 +154,30 @@ class CodexBackend:
                            request={"id": str(item["id"]), "method": method, "params": params})
             elif method == "turn/started":
                 self.turn = params["turn"]["id"]
-            elif method == "item/completed":
+            elif method in {"item/agentMessage/delta", "item/commandExecution/outputDelta"}:
+                output = method == "item/commandExecution/outputDelta"
+                await emit("job_trace", params.get("delta", ""),
+                           stream="output" if output else "assistant", append=True,
+                           entry_id=str(params.get("itemId")) + (":output" if output else ""))
+            elif method in {"item/started", "item/completed"}:
                 value = params.get("item", {})
-                if value.get("type") == "agentMessage":
+                ident, kind = str(value.get("id") or uuid.uuid4().hex), value.get("type")
+                if kind == "agentMessage" and method == "item/completed":
                     final = value.get("text", "")
+                    await emit("job_trace", final, stream="assistant", entry_id=ident)
                     await emit("job_progress", final)
-                elif value.get("type") in {"commandExecution", "fileChange", "mcpToolCall"}:
-                    await emit("job_progress", value.get("command") or value.get("type"))
+                elif kind in {"commandExecution", "fileChange", "mcpToolCall"}:
+                    title = value.get("command") or value.get("tool") or kind
+                    args = value.get("command") or value.get("changes") or value.get("arguments") or {}
+                    await emit("job_trace", _arguments(args), stream="tool", entry_id=ident, title=title)
+                    if method == "item/completed":
+                        output = value.get("aggregatedOutput") if kind == "commandExecution" else (
+                            _public_text((value.get("result") or {}).get("content")) if kind == "mcpToolCall" else "")
+                        if output is not None and output != "":
+                            await emit("job_trace", output, stream="output", entry_id=ident + ":output", title=title)
+                        if value.get("error"):
+                            await emit("job_trace", _arguments(value["error"]), stream="error", entry_id=ident + ":error", title=title)
+                    await emit("job_progress", title)
             elif method == "turn/completed":
                 turn = params["turn"]
                 self.turn = None
@@ -207,12 +245,22 @@ class ClaudeBackend:
                 self.session_id = message.data.get("session_id")
                 await emit("job_progress", "Claude Code session connected", session_id=self.session_id)
             elif isinstance(message, sdk.AssistantMessage):
-                for block in message.content:
+                mid = getattr(message, "message_id", None) or getattr(message, "uuid", None) or uuid.uuid4().hex
+                for index, block in enumerate(message.content):
                     if isinstance(block, sdk.TextBlock):
                         final = block.text
+                        await emit("job_trace", block.text, stream="assistant", entry_id=f"{mid}:{index}")
                         await emit("job_progress", block.text)
                     elif isinstance(block, sdk.ToolUseBlock):
+                        await emit("job_trace", _arguments(block.input), stream="tool", entry_id=block.id, title=block.name)
                         await emit("job_progress", f"Using {block.name}")
+            elif isinstance(message, sdk.UserMessage) and isinstance(message.content, list):
+                for block in message.content:
+                    if isinstance(block, sdk.ToolResultBlock):
+                        text = _public_text(block.content)
+                        if text:
+                            await emit("job_trace", text, stream="error" if block.is_error else "output",
+                                       entry_id=block.tool_use_id + ":output")
             elif isinstance(message, sdk.ResultMessage):
                 self.session_id = message.session_id
                 return {"session_id": self.session_id,
@@ -289,6 +337,7 @@ class OpenCodeBackend:
         final = ""
         failure = None
         started = False
+        roles, text_parts, tools = {}, {}, {}
         async with self.http.stream("GET", "/event", timeout=None) as stream:
             stream.raise_for_status()
             await self._request("POST", f"/session/{self.session_id}/prompt_async",
@@ -313,14 +362,38 @@ class OpenCodeBackend:
                 elif kind == "session.error":
                     failure = json.dumps(props.get("error", {}))
                     return {"session_id": self.session_id, "state": "failed", "message": failure}
+                elif kind == "message.updated":
+                    info = props.get("info", {})
+                    roles[info.get("id")] = info.get("role")
+                elif kind == "message.part.delta":
+                    ident = props.get("partID")
+                    if props.get("field") == "text" and ident in text_parts:
+                        delta = props.get("delta", "")
+                        text_parts[ident] += delta
+                        final = text_parts[ident]
+                        await emit("job_trace", delta, stream="assistant", entry_id=ident, append=True)
                 elif kind == "message.part.updated":
                     part = props.get("part", {})
-                    if part.get("type") == "text":
+                    ident = part.get("id") or uuid.uuid4().hex
+                    if part.get("type") == "text" and roles.get(part.get("messageID")) == "assistant":
                         # Ignore user prompt echoes in the public progress log.
                         if part.get("text") != prompt:
                             final = part.get("text", "")
+                            text_parts[ident] = final
+                            await emit("job_trace", final, stream="assistant", entry_id=ident)
                             await emit("job_progress", final)
                     elif part.get("type") == "tool":
+                        state, title = part.get("state") or {}, part.get("tool", "tool")
+                        if "input" in state:
+                            args = _arguments(state["input"])
+                            if tools.get(ident) != args:
+                                tools[ident] = args
+                                await emit("job_trace", args, stream="tool", entry_id=ident, title=title)
+                        output = state.get("output") or (state.get("metadata") or {}).get("output")
+                        if output:
+                            await emit("job_trace", _public_text(output), stream="output", entry_id=ident + ":output", title=title)
+                        if state.get("error"):
+                            await emit("job_trace", str(state["error"]), stream="error", entry_id=ident + ":error", title=title)
                         await emit("job_progress", f"Using {part.get('tool', 'tool')}")
                 elif kind in {"permission.asked", "permission.updated", "question.asked"}:
                     request_id = props.get("id")
@@ -412,6 +485,7 @@ class HermesBackend:
             "sessionId": self.session_id, "prompt": [{"type": "text", "text": prompt}]}})
         final = ""
         current_msg_id = None
+        tool_titles = {}
         while True:
             item = await self.io.read()
             if item.get("id") == prompt_id and "method" not in item:
@@ -435,8 +509,21 @@ class HermesBackend:
                         if msg_id != current_msg_id:
                             current_msg_id, final = msg_id, ""
                         final += content["text"]
+                        await emit("job_trace", content["text"], stream="assistant", append=True,
+                                   entry_id=str(current_msg_id or "assistant"))
                         await emit("job_progress", final)
                 elif kind in {"tool_call", "tool_call_update"}:
+                    ident = str(update.get("toolCallId") or uuid.uuid4().hex)
+                    title = update.get("title") or tool_titles.get(ident) or update.get("kind") or "Tool"
+                    tool_titles[ident] = title
+                    text = _public_text(update.get("content"))
+                    if kind == "tool_call" or update.get("rawInput") is not None:
+                        args = _arguments(update["rawInput"]) if update.get("rawInput") is not None else text
+                        await emit("job_trace", args, stream="tool", entry_id=ident, title=title)
+                    if not text and kind == "tool_call_update":
+                        text = _public_text(update.get("rawOutput"))
+                    if text and kind == "tool_call_update":
+                        await emit("job_trace", text, stream="output", entry_id=ident + ":output", title=title)
                     if update.get("status") in {None, "pending", "in_progress"} and update.get("title"):
                         await emit("job_progress", f"Using {update['title']}")
             elif "id" in item and method:
