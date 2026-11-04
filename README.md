@@ -27,7 +27,8 @@ Questions and requests that still need your input appear in the bubble. Keep the
 Drop files on the mascot to hand them over (then just say what to do with them). Type or paste anywhere on
 the mascot to write instead of speaking; Enter sends, Shift+Enter adds a line, Esc closes.
 
-Options: `--size 1.5` (or `0.7`) scales the mascot; `--keyboard` adds a small key to click for typing;
+Options: `--mascot pip` picks the mascot (`hug`, the default, `mumble`, `pip` or `hoot`);
+`--size 1.5` (or `0.7`) scales it; `--keyboard` adds a small key to click for typing;
 `--no-window` shows it in your browser instead;
 `--no-echo-cancellation` if you use headphones; `--url` (or `$HF_VOICE_URL`) picks another endpoint.
 
