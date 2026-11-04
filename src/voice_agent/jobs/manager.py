@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .backends import BACKENDS
+from .discovery import installed_agents
 
 
 @dataclass
@@ -113,6 +114,8 @@ class JobManager:
             raise RuntimeError("The job manager is closed")
         if agent not in self._factories:
             raise ValueError(f"Unknown agent: {agent}; choose {', '.join(self._factories)}")
+        if self._factories.get(agent) is BACKENDS.get(agent) and agent not in installed_agents():
+            raise ValueError(f"{agent} is not installed or its executable could not be found")
         if not task.strip():
             raise ValueError("A task is required")
         job_id = uuid.uuid4().hex[:12]
