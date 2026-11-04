@@ -26,6 +26,8 @@ Questions and requests that still need your input appear in the bubble. Keep the
 
 Drop files on the mascot to hand them over (then just say what to do with them). Type or paste anywhere on
 the mascot to write instead of speaking; Enter sends, Shift+Enter adds a line, Esc closes.
+Right-click the mascot (or press Esc) for Pause and Quit: paused, the mic and the voice session are off while
+coding jobs keep working; click the mascot to wake it. Quit asks first if a job is still running.
 
 Options: `--mascot pip` picks the mascot (`hug`, the default, `mumble`, `pip` or `hoot`);
 `--size 1.5` (or `0.7`) scales it; `--keyboard` adds a small key to click for typing;

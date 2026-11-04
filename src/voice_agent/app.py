@@ -5,6 +5,7 @@
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -72,7 +73,11 @@ class App:
         self.agents = installed_agents() if agents is None else agents
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
         self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
-                               upload_dir=self.inbox)
+                               on_control=self._control, upload_dir=self.inbox)
+        self.paused = False
+        self._awake = asyncio.Event()  # set while not paused
+        self._awake.set()
+        self._main: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.tools = Tools()
         self.rate = rate
@@ -231,6 +236,34 @@ class App:
         await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None,
                                   still_relevant=pending if eid else (lambda: True))
 
+    # --- pause and quit (the page's right-click / Esc menu) -----------------
+    async def _mic(self, pcm: bytes) -> None:
+        if not self.paused:
+            await self.session.send_audio(pcm)
+
+    async def _control(self, msg: dict) -> None:
+        if msg["type"] == "pause" and not self.paused:
+            self.paused = True
+            self._awake.clear()
+            if self.audio:
+                self.audio.clear()
+            if self.session.ws is not None:
+                await self.session.ws.close()  # job news waits; it is announced again on resume
+        elif msg["type"] == "resume" and self.paused:
+            self.paused = False
+            self._awake.set()
+        elif msg["type"] == "quit":
+            running = []
+            if self.jobs is not None:
+                running = [j for j in (await self.jobs.get_status()).get("jobs", []) if j.get("state") in ACTIVE]
+            if running and not msg.get("confirm"):
+                n = len(running)
+                await self.face.send(type="bubble", text=f"{n} job{'s are' if n > 1 else ' is'} still running. Quit and stop "
+                                     f"{'them' if n > 1 else 'it'}?", links=[],
+                                     ask={"action": "quit", "yes": "STOP AND QUIT", "no": "CANCEL"})
+            elif self._main:
+                self._main.cancel()  # run() stops the jobs (their sessions are saved) and the face server
+
     async def _forward_job_events(self) -> None:
         while True:
             ev = await self.jobs.events.get()
@@ -257,7 +290,8 @@ class App:
         await self.face.send(type="identity", who="default")
         if ready:
             ready.set()
-        self.audio = Audio(self.rate, self.session.send_audio, self._level_sender(asyncio.get_running_loop()),
+        self._main = asyncio.current_task()
+        self.audio = Audio(self.rate, self._mic, self._level_sender(asyncio.get_running_loop()),
                            echo_cancellation=self.echo_cancellation)
         tasks = [asyncio.create_task(self.audio.run())]
         if self.jobs is not None:
@@ -269,11 +303,13 @@ class App:
                     self._announced.clear()
                     for ev in self.jobs.pending_notifications():
                         await self._announce(ev)
+                await self._awake.wait()  # paused: no voice session at all until the user wakes the mascot
                 try:
                     await self.session.run()
                 except Exception as e:
                     log.warning("voice connection lost (%s); reconnecting", e)
-                await asyncio.sleep(2)
+                if not self.paused:
+                    await asyncio.sleep(2)
         finally:
             for t in tasks:
                 t.cancel()
@@ -323,12 +359,19 @@ def main() -> None:
     page = f"{app.face.url}?size={a.size:g}&mascot={a.mascot}" + ("&keyboard=1" if a.keyboard else "")
     if a.no_window or webview is None:
         threading.Timer(1.0, webbrowser.open, [page]).start()
-        asyncio.run(app.run())
+        with contextlib.suppress(asyncio.CancelledError):  # QUIT in the menu ends run()
+            asyncio.run(app.run())
         return
 
     # pywebview must own the main thread; the voice loop runs in a second one.
     ready = threading.Event()
-    threading.Thread(target=lambda: asyncio.run(app.run(ready)), daemon=True).start()
+    def voice() -> None:
+        with contextlib.suppress(asyncio.CancelledError):
+            asyncio.run(app.run(ready))
+        for w in list(webview.windows):  # QUIT in the menu: the window goes too, which ends webview.start()
+            w.destroy()
+
+    threading.Thread(target=voice, daemon=True).start()
     ready.wait(10)
     w, h = round(340 * a.size), round(440 * a.size)  # room for your bubble above the agent's
     x, y = bottom_right(webview, w, h)

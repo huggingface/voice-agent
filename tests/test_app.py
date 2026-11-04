@@ -1,4 +1,4 @@
-"""Which agents the voice model is offered, and which mascot the face shows when a turn ends."""
+"""Which agents the voice model is offered, which mascot shows when a turn ends, and quitting with jobs running."""
 
 import asyncio
 
@@ -28,7 +28,7 @@ def test_agents_and_turn_end():
         sent = []
 
         async def send(**msg):
-            sent.append(msg["who"])
+            sent.append(msg.get("who") or msg)
         app.face.send = send
         assert "error" in await app.tools.call("start_agent", {"agent": "codex", "task": "x"})
         assert await app.tools.call("answer_question", {"job_id": "b", "answers": [["8080"]]}) == {"answered": [["8080"]]}
@@ -36,5 +36,13 @@ def test_agents_and_turn_end():
         jobs.jobs[1]["state"] = "completed"
         await app._home_unless_busy("a")   # nothing at work: back to the default mascot
         assert sent == ["codex", "default"]
+
+        jobs.jobs[1]["state"] = "running"
+        app._main = asyncio.create_task(asyncio.sleep(60))
+        await app._control({"type": "quit"})                  # a job is running: ask first
+        assert sent[-1]["ask"]["action"] == "quit" and not app._main.cancelled()
+        await app._control({"type": "quit", "confirm": True})  # STOP AND QUIT
+        await asyncio.sleep(0)
+        assert app._main.cancelled()
 
     asyncio.run(run())
