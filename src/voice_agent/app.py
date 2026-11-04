@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -37,14 +38,32 @@ When the user shares files or a screenshot, pass their full paths to the coding 
 Ask before stopping a job."""
 
 AGENTS = ["claude", "codex", "opencode"]
+# The command each agent needs on PATH. claude-agent-sdk bundles Claude Code's CLI, so Claude needs none.
+CLI = {"claude": None, "codex": "codex", "opencode": "opencode"}
+ACTIVE = {"starting", "running", "waiting_for_user", "stopping"}  # job states that keep the agent on screen
 HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
 MASCOTS = ("hug", "mumble", "pip", "hoot")  # default mascots in face/characters.js
 
 
+def installed_agents(which=shutil.which) -> list[str]:
+    """The coding agents this machine can run (checked once, at startup)."""
+    return [a for a in AGENTS if CLI.get(a) is None or which(CLI[a])]
+
+
+def agents_note(installed: list[str]) -> str:
+    missing = [a for a in AGENTS if a not in installed]
+    note = f"Installed coding agents: {', '.join(installed)}."
+    if missing:
+        note += (f" Not installed on this machine: {', '.join(missing)}. If the user asks for one of these,"
+                 " say it isn't installed and offer one that is.")
+    return note
+
+
 class App:
     def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None,
-                 echo_cancellation: bool = True):
+                 echo_cancellation: bool = True, agents: list[str] | None = None):
         self.echo_cancellation = echo_cancellation
+        self.agents = installed_agents() if agents is None else agents
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
         self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
                                upload_dir=self.inbox)
@@ -54,7 +73,8 @@ class App:
         self.audio = None
         self.current_job: str | None = None
         self._announced: set[str] = set()  # event ids already queued for speech
-        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS, self._play, self._on_voice_event, rate)
+        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS + "\n" + agents_note(self.agents),
+                                       self._play, self._on_voice_event, rate)
         self._add_display_tools()
         self.jobs = self._add_job_tools(jobs)
 
@@ -138,12 +158,21 @@ class App:
         job_id = {"type": "string", "description": "Optional; defaults to the current job."}
 
         async def start_agent(agent: str, task: str, cwd: str | None = None) -> dict:
+            if agent not in self.agents:
+                return {"error": f"{agent} is not installed on this machine", "installed": self.agents}
             result = await jobs.start_agent(agent, task, cwd=cwd)
             self.current_job = result.get("job_id", self.current_job)
             return result  # the face morphs on the job_started event
 
         def pick(jid):
             return jid or self.current_job
+
+        async def send_followup(text: str, job_id: str | None = None) -> dict:
+            result = await jobs.send_followup(pick(job_id), text)
+            agent = (await jobs.get_status(pick(job_id))).get("agent")
+            if agent:
+                await self.face.send(type="identity", who=agent)  # the agent is back at work
+            return result
 
         self.tools.add("start_agent", "Start a coding agent on a task in the background. Returns a job id at once.", {
             "type": "object", "required": ["agent", "task"], "properties": {
@@ -153,7 +182,7 @@ class App:
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.get_status(pick(job_id)))
         self.tools.add("send_followup", "Send a follow-up instruction to a job.", {
             "type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}},
-            lambda text, job_id=None: jobs.send_followup(pick(job_id), text))
+            send_followup)
         self.tools.add("stop_agent", "Stop a job. Confirm with the user first.", {
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
         return jobs
@@ -198,7 +227,15 @@ class App:
                 await self.face.send(type="identity", who=ev.get("agent", "default"))
             if ev.get("type") == "job_waiting":
                 await self._ask(ev)
+            if ev.get("type") in ("job_done", "job_failed"):
+                await self._home_unless_busy(ev.get("job_id"))
             await self._announce(ev)
+
+    async def _home_unless_busy(self, finished: str | None) -> None:
+        """At the end of an agent's turn, turn back into the default mascot, or into another agent still at work."""
+        jobs = (await self.jobs.get_status()).get("jobs", [])
+        busy = [j for j in jobs if j.get("job_id") != finished and j.get("state") in ACTIVE]
+        await self.face.send(type="identity", who=busy[-1]["agent"] if busy else "default")
 
     # --- run -------------------------------------------------------------
     async def run(self, ready: threading.Event | None = None) -> None:
