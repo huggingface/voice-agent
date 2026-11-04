@@ -19,13 +19,15 @@ def plain(value) -> str:
 
 def append_trace(root: Path, job_id: str, run_id: str, message: str, *,
                  stream: str = "output", entry_id: str | None = None,
-                 append: bool = False, title: str = "") -> None:
+                 append: bool = False, title: str = "", delivery: str | None = None) -> None:
     if stream not in {"you", "assistant", "tool", "output", "error"}:
         return
     event = {"type": "job_trace", "job_id": job_id, "run_id": run_id,
              "event_id": uuid.uuid4().hex, "entry_id": entry_id or uuid.uuid4().hex,
              "stream": stream, "message": plain(message), "title": plain(title)[:200],
              "append": bool(append), "timestamp": time.time()}
+    if delivery is not None:
+        event["delivery"] = delivery
     with (root / "events.jsonl").open("a", encoding="utf-8") as target:
         target.write(json.dumps(event, ensure_ascii=False) + "\n")
 
@@ -86,5 +88,7 @@ def read_trace(root: Path, job_id: str, after: int | None = None) -> dict:
             lines.append({"seq": cursor, "id": f"{run}:{ident}", "kind": stream,
                           "tool": plain(title)[:200], "text": plain(event.get("console_message", event.get("message", ""))),
                           "append": kind == "job_trace" and bool(event.get("append"))})
+            if event.get("delivery") is not None:
+                lines[-1]["delivery"] = event["delivery"]
         return {"lines": lines, "next": cursor, "more": cursor < size and cursor > start,
                 "reset": reset}

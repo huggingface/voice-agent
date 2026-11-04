@@ -31,6 +31,14 @@ def _arguments(value):
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
 
 
+class SteeringUnsupported(RuntimeError):
+    """Native mid-turn input is unavailable; the manager may interrupt instead."""
+
+
+class TurnEnded(RuntimeError):
+    """A steering request raced with the end of its expected turn."""
+
+
 class Process:
     """Own only subprocesses created here; never use saved PIDs on restart."""
 
@@ -101,6 +109,34 @@ class CodexBackend:
         self.turn = None
         self._id = 0
         self._requests = {}
+        self._pending = {}
+        self._control_ids = set()
+        self._reading = False
+        self._turn_ready = asyncio.Event()
+
+    async def _running_call(self, method, params):
+        """Only run() reads stdout; it routes control replies to these futures."""
+        self._id += 1
+        request_id = self._id
+        future = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        self._control_ids.add(request_id)
+        try:
+            await self.io.send({"id": request_id, "method": method, "params": params})
+            return await asyncio.wait_for(asyncio.shield(future), 10)
+        finally:
+            self._pending.pop(request_id, None)
+            if not future.done():
+                future.cancel()
+
+    async def steer(self, text):
+        if not self._reading:
+            raise TurnEnded("Codex turn already ended")
+        await asyncio.wait_for(self._turn_ready.wait(), 3)
+        if not self.turn or not self._reading:
+            raise TurnEnded("Codex turn already ended")
+        await self._running_call("turn/steer", {"threadId": self.thread, "expectedTurnId": self.turn,
+                                                "input": [{"type": "text", "text": text}]})
 
     async def _call(self, method, params):
         self._id += 1
@@ -139,54 +175,77 @@ class CodexBackend:
         # start RPC acknowledgement is observed.
         await self.io.send({"id": self._id, "method": "turn/start", "params": {
             "threadId": self.thread, "input": [{"type": "text", "text": prompt}]}})
-        final = ""
-        while True:
-            item = await self.io.read()
-            method, params = item.get("method", ""), item.get("params", {})
-            if "error" in item and "method" not in item:
-                raise RuntimeError(item["error"].get("message", "Codex request failed"))
-            if "id" in item and method:
-                self._requests[str(item["id"])] = item["id"]
-                message = params.get("reason") or "Codex needs your input"
-                if method == "item/tool/requestUserInput":
-                    message = "; ".join(q.get("question", "") for q in params.get("questions", [])) or message
-                await emit("job_waiting", message,
-                           request={"id": str(item["id"]), "method": method, "params": params})
-            elif method == "turn/started":
-                self.turn = params["turn"]["id"]
-            elif method in {"item/agentMessage/delta", "item/commandExecution/outputDelta"}:
-                output = method == "item/commandExecution/outputDelta"
-                await emit("job_trace", params.get("delta", ""),
-                           stream="output" if output else "assistant", append=True,
-                           entry_id=str(params.get("itemId")) + (":output" if output else ""))
-            elif method in {"item/started", "item/completed"}:
-                value = params.get("item", {})
-                ident, kind = str(value.get("id") or uuid.uuid4().hex), value.get("type")
-                if kind == "agentMessage" and method == "item/completed":
-                    final = value.get("text", "")
-                    await emit("job_trace", final, stream="assistant", entry_id=ident)
-                    await emit("job_progress", final)
-                elif kind in {"commandExecution", "fileChange", "mcpToolCall"}:
-                    title = value.get("command") or value.get("tool") or kind
-                    args = value.get("command") or value.get("changes") or value.get("arguments") or {}
-                    await emit("job_trace", _arguments(args), stream="tool", entry_id=ident, title=title)
-                    if method == "item/completed":
-                        output = value.get("aggregatedOutput") if kind == "commandExecution" else (
-                            _public_text((value.get("result") or {}).get("content")) if kind == "mcpToolCall" else "")
-                        if output is not None and output != "":
-                            await emit("job_trace", output, stream="output", entry_id=ident + ":output", title=title)
-                        if value.get("error"):
-                            await emit("job_trace", _arguments(value["error"]), stream="error", entry_id=ident + ":error", title=title)
-                    await emit("job_progress", title)
-            elif method == "turn/completed":
-                turn = params["turn"]
-                self.turn = None
-                self._requests.clear()
-                status = turn.get("status")
-                return {"session_id": self.thread,
-                        "state": "completed" if status == "completed" else "failed",
-                        "message": final or (turn.get("error") or {}).get("message")
-                        or f"Codex turn {status}"}
+        await emit("job_input", "")
+        self._reading = True
+        self._turn_ready.clear()
+        try:
+            final = ""
+            while True:
+                item = await self.io.read()
+                method, params = item.get("method", ""), item.get("params", {})
+                if "id" in item and not method and item["id"] in self._control_ids:
+                    future = self._pending.get(item["id"])
+                    if future is not None and not future.done():
+                        if "error" in item:
+                            error = item["error"]
+                            kind = SteeringUnsupported if error.get("code") == -32601 else RuntimeError
+                            future.set_exception(kind(error.get("message", "Codex control request failed")))
+                        else:
+                            future.set_result(item.get("result", {}))
+                    continue  # late/unobserved control replies must never fail the job
+                if "error" in item and "method" not in item:
+                    raise RuntimeError(item["error"].get("message", "Codex request failed"))
+                if "id" in item and method:
+                    self._requests[str(item["id"])] = item["id"]
+                    message = params.get("reason") or "Codex needs your input"
+                    if method == "item/tool/requestUserInput":
+                        message = "; ".join(q.get("question", "") for q in params.get("questions", [])) or message
+                    await emit("job_waiting", message,
+                               request={"id": str(item["id"]), "method": method, "params": params})
+                elif method == "turn/started":
+                    self.turn = params["turn"]["id"]
+                    self._turn_ready.set()
+                elif method in {"item/agentMessage/delta", "item/commandExecution/outputDelta"}:
+                    output = method == "item/commandExecution/outputDelta"
+                    await emit("job_trace", params.get("delta", ""),
+                               stream="output" if output else "assistant", append=True,
+                               entry_id=str(params.get("itemId")) + (":output" if output else ""))
+                elif method in {"item/started", "item/completed"}:
+                    value = params.get("item", {})
+                    ident, kind = str(value.get("id") or uuid.uuid4().hex), value.get("type")
+                    if kind == "agentMessage" and method == "item/completed":
+                        final = value.get("text", "")
+                        await emit("job_trace", final, stream="assistant", entry_id=ident)
+                        await emit("job_progress", final)
+                    elif kind in {"commandExecution", "fileChange", "mcpToolCall"}:
+                        title = value.get("command") or value.get("tool") or kind
+                        args = value.get("command") or value.get("changes") or value.get("arguments") or {}
+                        await emit("job_trace", _arguments(args), stream="tool", entry_id=ident, title=title)
+                        if method == "item/completed":
+                            output = value.get("aggregatedOutput") if kind == "commandExecution" else (
+                                _public_text((value.get("result") or {}).get("content")) if kind == "mcpToolCall" else "")
+                            if output is not None and output != "":
+                                await emit("job_trace", output, stream="output", entry_id=ident + ":output", title=title)
+                            if value.get("error"):
+                                await emit("job_trace", _arguments(value["error"]), stream="error", entry_id=ident + ":error", title=title)
+                        await emit("job_progress", title)
+                elif method == "turn/completed":
+                    turn = params["turn"]
+                    self.turn = None
+                    self._requests.clear()
+                    status = turn.get("status")
+                    return {"session_id": self.thread,
+                            "state": "completed" if status == "completed" else "failed",
+                            "message": final or (turn.get("error") or {}).get("message")
+                            or f"Codex turn {status}"}
+        finally:
+            self._reading = False
+            self.turn = None
+            self._turn_ready.set()  # also release a steer that raced with startup/completion
+            for future in self._pending.values():
+                if not future.done():
+                    future.set_exception(TurnEnded("Codex turn ended before the control reply"))
+
 
     async def respond(self, request_id, response):
         if request_id not in self._requests:
@@ -196,9 +255,7 @@ class CodexBackend:
 
     async def interrupt(self):
         if self.thread and self.turn:
-            self._id += 1
-            await self.io.send({"id": self._id, "method": "turn/interrupt",
-                                "params": {"threadId": self.thread, "turnId": self.turn}})
+            await self._running_call("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
 
     async def close(self):
         await self.io.close()
@@ -233,23 +290,55 @@ class ClaudeBackend:
                 finally:
                     self._requests.pop(request_id, None)
 
-            options = {"cwd": cwd, "permission_mode": "auto", "can_use_tool": can_use_tool}
+            options = {"cwd": cwd, "permission_mode": "auto", "can_use_tool": can_use_tool,
+                       "include_partial_messages": True}
             if session_id:
                 options["resume"] = session_id
             self.client = sdk.ClaudeSDKClient(options=sdk.ClaudeAgentOptions(**options))
             await self.client.connect()
         await self.client.query(prompt)
+        await emit("job_input", "")
         final = ""
+        stream_mid, blocks = None, {}
         async for message in self.client.receive_response():
             if isinstance(message, sdk.SystemMessage) and message.subtype == "init":
                 self.session_id = message.data.get("session_id")
                 await emit("job_progress", "Claude Code session connected", session_id=self.session_id)
+            elif isinstance(message, sdk.StreamEvent):
+                event = message.event
+                kind = event.get("type")
+                if kind == "message_start":
+                    stream_mid = (event.get("message") or {}).get("id") or message.uuid
+                elif kind == "content_block_start":
+                    index, block = event.get("index", 0), event.get("content_block") or {}
+                    if block.get("type") == "text":
+                        text = block.get("text", "")
+                        blocks[(stream_mid, index)] = {"type": "text", "text": text[:16000]}
+                        await emit("job_trace", text, stream="assistant", entry_id=f"{stream_mid}:text:{index}")
+                    elif block.get("type") == "tool_use":
+                        blocks[(stream_mid, index)] = block
+                        await emit("job_trace", "", stream="tool", entry_id=block["id"], title=block["name"])
+                elif kind == "content_block_delta":
+                    index, delta = event.get("index", 0), event.get("delta") or {}
+                    block = blocks.get((stream_mid, index), {})
+                    if block.get("type") == "text" and delta.get("type") == "text_delta":
+                        text = delta.get("text", "")
+                        block["text"] = (block["text"] + text)[:16000]
+                        await emit("job_trace", text, stream="assistant", append=True,
+                                   entry_id=f"{stream_mid}:text:{index}")
+                    elif block.get("type") == "tool_use" and delta.get("type") == "input_json_delta":
+                        await emit("job_trace", delta.get("partial_json", ""), stream="tool", append=True,
+                                   entry_id=block["id"], title=block["name"])
             elif isinstance(message, sdk.AssistantMessage):
                 mid = getattr(message, "message_id", None) or getattr(message, "uuid", None) or uuid.uuid4().hex
                 for index, block in enumerate(message.content):
                     if isinstance(block, sdk.TextBlock):
                         final = block.text
-                        await emit("job_trace", block.text, stream="assistant", entry_id=f"{mid}:{index}")
+                        # SDK complete messages may contain just one API block;
+                        # its list index can differ from the streamed block index.
+                        streamed = next((i for (m, i), b in blocks.items() if m == mid
+                                         and b.get("type") == "text" and b.get("text") == block.text[:16000]), index)
+                        await emit("job_trace", block.text, stream="assistant", entry_id=f"{mid}:text:{streamed}")
                         await emit("job_progress", block.text)
                     elif isinstance(block, sdk.ToolUseBlock):
                         await emit("job_trace", _arguments(block.input), stream="tool", entry_id=block.id, title=block.name)
@@ -342,6 +431,7 @@ class OpenCodeBackend:
             stream.raise_for_status()
             await self._request("POST", f"/session/{self.session_id}/prompt_async",
                                 json={"parts": [{"type": "text", "text": prompt}]})
+            await emit("job_input", "")
             async for line in stream.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -483,6 +573,7 @@ class HermesBackend:
         prompt_id = self._id
         await self.io.send({"jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt", "params": {
             "sessionId": self.session_id, "prompt": [{"type": "text", "text": prompt}]}})
+        await emit("job_input", "")
         final = ""
         current_msg_id = None
         tool_titles = {}
