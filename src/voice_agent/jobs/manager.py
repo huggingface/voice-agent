@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .backends import BACKENDS
+from .backends import BACKENDS, SteeringUnsupported, TurnEnded
 from .discovery import installed_agents
 from .trace import append_trace, plain, read_trace
 
@@ -29,6 +29,7 @@ class Job:
     run_id: str = ""
     updated_at: float = field(default_factory=time.time)
     queued: list[str] = field(default_factory=list)
+    queued_ids: list[str] = field(default_factory=list)
     request: dict[str, Any] | None = None
 
 
@@ -57,6 +58,10 @@ class JobManager:
         self._recent = defaultdict(lambda: deque(maxlen=8))
         self._pending: dict[str, dict] = {}
         self._closed = False
+        self._active_inputs: dict[str, str] = {}
+        self._redirecting: dict[str, str] = {}
+        self._sent: dict[str, asyncio.Future] = {}
+        self._delivery_modes: dict[str, str] = {}
         state = self.root / "jobs.json"
         if state.exists():
             data = json.loads(state.read_text())
@@ -68,6 +73,7 @@ class JobManager:
                     job.state = "disconnected"
                     job.message = "App restarted; send a follow-up to resume this session."
                     job.queued.clear()
+                    job.queued_ids.clear()
                     job.request = None
                 self._jobs[job.job_id] = job
             self._pending = {event["event_id"]: event for event in data.get("notifications", [])}
@@ -122,10 +128,12 @@ class JobManager:
         job_id = uuid.uuid4().hex[:12]
         workspace = Path(cwd).expanduser().resolve() if cwd else self.root / "workspaces" / job_id
         workspace.mkdir(parents=True, exist_ok=True)
-        job = Job(job_id, agent, str(workspace), task, queued=[task])
+        input_id = uuid.uuid4().hex
+        job = Job(job_id, agent, str(workspace), task, queued=[task], queued_ids=[input_id])
         self._jobs[job_id] = job
         self._locks[job_id] = asyncio.Lock()
         self._event(job, "job_started", f"Starting {agent}")
+        self._input(job, task, input_id, "starting")
         self._tasks[job_id] = asyncio.create_task(self._work(job), name=f"job-{job_id}")
         return asdict(job)
 
@@ -142,7 +150,51 @@ class JobManager:
         data = await asyncio.to_thread(read_trace, self.root, job_id, after)
         return {"agent": job.agent, "state": job.state, "cwd": job.cwd, **data}
 
+    def _input(self, job: Job, text: str, input_id: str, delivery: str) -> None:
+        # Submission and later delivery update one row, even across turns.
+        append_trace(self.root, job.job_id, "", text, stream="you",
+                     entry_id="input:" + input_id, delivery=delivery)
+
+    def _enqueue(self, job: Job, text: str, input_id: str, *, first: bool = False) -> None:
+        # Old saved job records can predate receipt IDs.
+        while len(job.queued_ids) < len(job.queued):
+            job.queued_ids.append(uuid.uuid4().hex)
+        pos = 0 if first else len(job.queued)
+        job.queued.insert(pos, text)
+        job.queued_ids.insert(pos, input_id)
+        task = self._tasks.get(job.job_id)
+        if task is None or task.done():
+            job.state = "starting"
+            self._tasks[job.job_id] = asyncio.create_task(self._work(job), name=f"job-{job.job_id}")
+        elif job.state in {"completed", "failed", "stopped", "disconnected"}:
+            # A failed runner may still be closing its transport. Restart only
+            # after its task exits, unless the existing worker consumes the queue.
+            def restart(_):
+                current = self._tasks.get(job.job_id)
+                if job.queued and not self._closed and (current is None or current.done()):
+                    job.state = "starting"
+                    self._tasks[job.job_id] = asyncio.create_task(self._work(job), name=f"job-{job.job_id}")
+            task.add_done_callback(restart)
+        self._save()
+
+    def _reject_delivery(self, input_id: str | None, reason: str) -> None:
+        future = self._sent.get(input_id)
+        if future is not None and not future.done():
+            future.set_exception(RuntimeError(reason))
+        self._delivery_modes.pop(input_id, None)
+
+    def _discard_queued(self, job: Job, reason: str) -> None:
+        for text, input_id in zip(job.queued, job.queued_ids):
+            self._input(job, text, input_id, "cancelled")
+            self._reject_delivery(input_id, reason)
+        job.queued.clear()
+        job.queued_ids.clear()
+
     async def send_followup(self, job_id: str, text: str) -> dict:
+        """Compatibility alias for callers that relied on queued delivery."""
+        return await self.queue_followup(job_id, text)
+
+    async def queue_followup(self, job_id: str, text: str) -> dict:
         if self._closed:
             raise RuntimeError("The job manager is closed")
         if not text.strip():
@@ -154,14 +206,84 @@ class JobManager:
             if job.request:
                 raise ValueError("Resolve the pending request with respond_to_request first")
             self._clear_notifications(job_id)
-            job.queued.append(text)
-            task = self._tasks.get(job_id)
-            if task is None or task.done():
-                job.state = "starting"
-                self._tasks[job_id] = asyncio.create_task(self._work(job), name=f"job-{job_id}")
-            self._save()
+            input_id = uuid.uuid4().hex
+            self._enqueue(job, text, input_id)
+            self._input(job, text, input_id, "queued")
             return {"job_id": job_id, "accepted": True, "delivery": "queued",
-                    "queued": len(job.queued)}
+                    "input_id": input_id, "queued": len(job.queued)}
+
+    async def steer_agent(self, job_id: str, text: str) -> dict:
+        """Native steering, or interrupt and continue in the same session."""
+        input_id = uuid.uuid4().hex
+        try:
+            return await self._steer_agent(job_id, text, input_id)
+        finally:
+            future = self._sent.pop(input_id, None)
+            if future is not None and not future.done():
+                future.cancel()
+
+    async def _steer_agent(self, job_id: str, text: str, input_id: str) -> dict:
+        if self._closed:
+            raise RuntimeError("The job manager is closed")
+        if not text.strip():
+            raise ValueError("An instruction is required")
+        job = self._job(job_id)
+        sent = asyncio.get_running_loop().create_future()
+        async with self._locks.setdefault(job_id, asyncio.Lock()):
+            if job.state == "stopping" or job.request:
+                raise ValueError("Wait for stopping to finish, or answer the pending question/permission first")
+            task = self._tasks.get(job_id)
+            running_task = task is not None and not task.done()
+            active = running_task and job_id in self._active_inputs
+            if running_task and not active and job.state in {"starting", "running"}:
+                raise ValueError("The agent is still connecting; retry steering when its turn starts, or queue it")
+            self._clear_notifications(job_id)
+            self._input(job, text, input_id, "steering" if active else "starting")
+            if active:
+                runner = self._runners[job_id]
+                try:
+                    native = getattr(runner, "steer", None)
+                    if native is None:
+                        raise SteeringUnsupported("This backend needs interrupt and continue")
+                    await native(text)
+                except SteeringUnsupported:
+                    self._redirecting[job_id] = job.run_id
+                    self._sent[input_id] = sent
+                    self._delivery_modes[input_id] = "interrupted_and_sent"
+                    self._enqueue(job, text, input_id, first=True)
+                    self._input(job, text, input_id, "interrupting")
+                    try:
+                        await asyncio.wait_for(runner.interrupt(), 3)
+                    except TurnEnded:
+                        self._delivery_modes.pop(input_id, None)  # Finished before interruption.
+                    except Exception:
+                        self._redirecting.pop(job_id, None)
+                        if input_id in job.queued_ids:
+                            pos = job.queued_ids.index(input_id)
+                            job.queued_ids.pop(pos)
+                            job.queued.pop(pos)
+                        self._sent.pop(input_id, None)
+                        self._delivery_modes.pop(input_id, None)
+                        self._input(job, text, input_id, "failed")
+                        self._save()
+                        raise
+                except TurnEnded:
+                    self._sent[input_id] = sent
+                    self._enqueue(job, text, input_id, first=True)
+                except Exception:
+                    self._input(job, text, input_id, "failed")
+                    raise
+                else:
+                    self._input(job, text, input_id, "steered")
+                    return {"job_id": job_id, "input_id": input_id, "accepted": True, "delivery": "steered"}
+            else:
+                self._sent[input_id] = sent
+                self._enqueue(job, text, input_id, first=True)
+        try:
+            delivery = await asyncio.wait_for(asyncio.shield(sent), 5)
+        except asyncio.TimeoutError:
+            delivery = "interrupting" if input_id in self._delivery_modes else "starting"
+        return {"job_id": job_id, "input_id": input_id, "accepted": True, "delivery": delivery}
 
     async def respond_to_request(self, job_id: str, request_id: str, response: dict) -> dict:
         """Host-side answer to a native permission/input prompt; never auto-approve."""
@@ -211,6 +333,7 @@ class JobManager:
 
     async def _work(self, job: Job) -> None:
         runner = self._runners.get(job.job_id)
+        input_id = None
         try:
             if runner is None:
                 runner = self._factories[job.agent]()
@@ -221,15 +344,24 @@ class JobManager:
                         self._tasks.pop(job.job_id, None)
                         return
                     prompt = job.queued.pop(0)
+                    input_id = job.queued_ids.pop(0) if job.queued_ids else uuid.uuid4().hex
                     job.run_id = uuid.uuid4().hex
                     job.state = "running"
                     self._event(job, "job_progress", "Agent is working")
-                    append_trace(self.root, job.job_id, job.run_id, prompt, stream="you", entry_id="prompt")
+                    self._input(job, prompt, input_id, "starting")
 
                 tracing = False
                 assistant_id, assistant_text = None, ""
                 async def emit(kind: str, message: str = "", **extra: Any) -> None:
                     nonlocal tracing, assistant_id, assistant_text
+                    if kind == "job_input":
+                        self._active_inputs[job.job_id] = input_id
+                        delivery = self._delivery_modes.pop(input_id, "started")
+                        self._input(job, prompt, input_id, delivery)
+                        future = self._sent.get(input_id)
+                        if future is not None and not future.done():
+                            future.set_result(delivery)
+                        return
                     if kind == "job_trace":
                         tracing = True
                         if extra.get("stream") == "assistant":
@@ -248,9 +380,23 @@ class JobManager:
                     self._event(job, kind, message, **extra,
                                 console_skip=tracing and kind == "job_progress")
 
-                result = await runner.run(prompt, job.cwd, job.session_id, emit)
+                try:
+                    result = await runner.run(prompt, job.cwd, job.session_id, emit)
+                except Exception:
+                    if self._redirecting.get(job.job_id) != job.run_id or job.state == "stopping":
+                        raise
+                    # Some native streams close on cancellation. Reconnect to
+                    # their saved session rather than failing the correction.
+                    await runner.close()
+                    runner = self._factories[job.agent]()
+                    self._runners[job.job_id] = runner
+                    result = {"state": "completed", "message": "Continuing with the new instruction"}
+                self._active_inputs.pop(job.job_id, None)
                 if job.state == "stopping":
                     return
+                if self._redirecting.get(job.job_id) == job.run_id:
+                    self._redirecting.pop(job.job_id, None)
+                    result = {**result, "state": "completed", "message": "Continuing with the new instruction"}
                 job.session_id = result.get("session_id", job.session_id)
                 job.request = None
                 self._requests.pop(job.job_id, None)
@@ -269,14 +415,15 @@ class JobManager:
                     console["console_message"] = "Turn failed" if job.state == "failed" else "Turn completed"
                 self._event(job, kind, message, **console)
                 if job.state == "failed":
-                    job.queued.clear()
+                    self._discard_queued(job, "The coding turn failed before this instruction was sent")
                     self._save()
                     return
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             job.state = "failed"
-            job.queued.clear()
+            self._reject_delivery(input_id, str(exc))
+            self._discard_queued(job, str(exc))
             job.request = None
             self._requests.pop(job.job_id, None)
             self._clear_notifications(job.job_id)
@@ -285,6 +432,9 @@ class JobManager:
                 await runner.close()
                 self._runners.pop(job.job_id, None)
         finally:
+            self._reject_delivery(input_id, "The turn ended before the instruction could be submitted")
+            self._active_inputs.pop(job.job_id, None)
+            self._redirecting.pop(job.job_id, None)
             if self._tasks.get(job.job_id) is asyncio.current_task():
                 self._tasks.pop(job.job_id, None)
 
@@ -292,7 +442,8 @@ class JobManager:
         job = self._job(job_id)
         async with self._locks.setdefault(job_id, asyncio.Lock()):
             job.state = "stopping"
-            job.queued.clear()
+            self._discard_queued(job, "The job was stopped before this instruction was sent")
+            self._reject_delivery(self._active_inputs.get(job_id), "The job was stopped")
             self._clear_notifications(job_id)
             self._event(job, "job_progress", "Stopping the coding job")
             runner = self._runners.get(job_id)

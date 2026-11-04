@@ -180,3 +180,38 @@ Terminal escape controls are stripped; the viewer must still render all text as 
 Each trace record is capped at 16,000 characters with a truncation marker. Capture follows what
 the native interface exposes: upstream output may already be shortened. Closing a viewer or
 stopping reads does not stop the job. This API has no HTTP listener; the local UI host owns access.
+
+### Steer now or queue for later
+
+The host has two separate calls:
+
+- `await manager.queue_followup(job_id, text)` preserves the active turn and queues the instruction
+  for the next one. `send_followup` remains an internal compatibility alias for this behavior.
+- `await manager.steer_agent(job_id, text)` changes direction now. Codex uses `turn/steer`, with
+  `expectedTurnId` to protect against steering the wrong turn. Claude, OpenCode and Hermes interrupt
+  the active turn and submit the correction as the next turn in the same session. Previously queued
+  instructions remain behind that correction. If the turn finishes during steering, the correction
+  starts normally instead. An idle job starts a turn; a still-connecting job asks the caller to retry
+  or queue. Pending questions/permissions must be resolved first; steering never approves them.
+
+Both calls return `job_id`, `input_id`, `accepted` and `delivery`. Native steering returns `steered`;
+queued delivery returns `queued`; an interrupt followed by a successful prompt write returns
+`interrupted_and_sent`; a normal new prompt write returns `started`. If the native turn takes time
+stopping or connecting, steering waits up to 5 seconds for submission, then returns `interrupting`
+or `starting`. This is an accepted operation: do not resubmit it automatically. The receipt updates
+when its prompt is sent. Delivery means the interface accepted/submitted the input, not that the
+model has already acted on it.
+
+Activity `you` rows now carry `delivery` and keep one stable `id` across submission and delivery.
+Render updates in place: `queued` → `starting` → `started`, or `steering` → `steered`, or
+`interrupting` → `interrupted_and_sent`. `failed`/`cancelled` explain instructions that were not sent.
+Stopping a job still discards its queued work. Voice disconnection and closing a console do not.
+
+Claude partial output is enabled with `include_partial_messages=True`. Public text and tool-input
+JSON deltas update the same rows as their final SDK snapshots; thinking/signature deltas remain
+excluded. This streams generated text and tool arguments; tool results still appear when the native
+SDK supplies them, so it does not make an otherwise buffered shell tool stream its stdout.
+
+Protocol references: [Codex steering](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn),
+[Claude streaming output](https://code.claude.com/docs/en/agent-sdk/streaming-output),
+[Claude streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode).
