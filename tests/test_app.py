@@ -2,7 +2,7 @@
 
 import asyncio
 
-from voice_agent.app import App, installed_agents
+from voice_agent.app import App
 
 
 class FakeJobs:
@@ -17,8 +17,6 @@ class FakeJobs:
 
 
 def test_agents_and_turn_end():
-    assert installed_agents(lambda cmd: "/usr/bin/codex" if cmd == "codex" else None) == ["claude", "codex"]
-
     async def run():
         jobs = FakeJobs([{"job_id": "a", "agent": "claude", "state": "completed"},
                          {"job_id": "b", "agent": "codex", "state": "running"}])

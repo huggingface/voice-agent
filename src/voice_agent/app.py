@@ -8,7 +8,6 @@ import asyncio
 import json
 import logging
 import os
-import shutil
 import sys
 import tempfile
 import threading
@@ -37,17 +36,23 @@ you cannot answer permission requests yourself.
 When the user shares files or a screenshot, pass their full paths to the coding agent in the task or a follow-up.
 Ask before stopping a job."""
 
-AGENTS = ["claude", "codex", "opencode"]
-# The command each agent needs on PATH. claude-agent-sdk bundles Claude Code's CLI, so Claude needs none.
-CLI = {"claude": None, "codex": "codex", "opencode": "opencode"}
+try:  # the agents the jobs backend supports; Hermes appears here once it is registered
+    from .jobs.backends import BACKENDS
+    AGENTS = list(BACKENDS)
+except ImportError:
+    AGENTS = []
 ACTIVE = {"starting", "running", "waiting_for_user", "stopping"}  # job states that keep the agent on screen
 HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
 MASCOTS = ("hug", "mumble", "pip", "hoot")  # default mascots in face/characters.js
 
 
-def installed_agents(which=shutil.which) -> list[str]:
-    """The coding agents this machine can run (checked once, at startup)."""
-    return [a for a in AGENTS if CLI.get(a) is None or which(CLI[a])]
+def installed_agents() -> list[str]:
+    """The coding agents this machine can run (checked once, at startup, without launching any)."""
+    try:
+        from .jobs import installed_agents as found
+    except ImportError:
+        return []
+    return found()
 
 
 def agents_note(installed: list[str]) -> str:
