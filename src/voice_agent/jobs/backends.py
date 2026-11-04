@@ -337,7 +337,7 @@ class OpenCodeBackend:
         final = ""
         failure = None
         started = False
-        roles, text_parts, tools = {}, {}, set()
+        roles, text_parts, tools = {}, {}, {}
         async with self.http.stream("GET", "/event", timeout=None) as stream:
             stream.raise_for_status()
             await self._request("POST", f"/session/{self.session_id}/prompt_async",
@@ -384,9 +384,11 @@ class OpenCodeBackend:
                             await emit("job_progress", final)
                     elif part.get("type") == "tool":
                         state, title = part.get("state") or {}, part.get("tool", "tool")
-                        if "input" in state and ident not in tools:
-                            tools.add(ident)
-                            await emit("job_trace", _arguments(state["input"]), stream="tool", entry_id=ident, title=title)
+                        if "input" in state:
+                            args = _arguments(state["input"])
+                            if tools.get(ident) != args:
+                                tools[ident] = args
+                                await emit("job_trace", args, stream="tool", entry_id=ident, title=title)
                         output = state.get("output") or (state.get("metadata") or {}).get("output")
                         if output:
                             await emit("job_trace", _public_text(output), stream="output", entry_id=ident + ":output", title=title)
@@ -483,6 +485,7 @@ class HermesBackend:
             "sessionId": self.session_id, "prompt": [{"type": "text", "text": prompt}]}})
         final = ""
         current_msg_id = None
+        tool_titles = {}
         while True:
             item = await self.io.read()
             if item.get("id") == prompt_id and "method" not in item:
@@ -511,13 +514,15 @@ class HermesBackend:
                         await emit("job_progress", final)
                 elif kind in {"tool_call", "tool_call_update"}:
                     ident = str(update.get("toolCallId") or uuid.uuid4().hex)
-                    title = update.get("title") or update.get("kind") or "Tool"
-                    if "rawInput" in update:
-                        await emit("job_trace", _arguments(update["rawInput"]), stream="tool", entry_id=ident, title=title)
+                    title = update.get("title") or tool_titles.get(ident) or update.get("kind") or "Tool"
+                    tool_titles[ident] = title
                     text = _public_text(update.get("content"))
-                    if not text:
+                    if kind == "tool_call" or update.get("rawInput") is not None:
+                        args = _arguments(update["rawInput"]) if update.get("rawInput") is not None else text
+                        await emit("job_trace", args, stream="tool", entry_id=ident, title=title)
+                    if not text and kind == "tool_call_update":
                         text = _public_text(update.get("rawOutput"))
-                    if text:
+                    if text and kind == "tool_call_update":
                         await emit("job_trace", text, stream="output", entry_id=ident + ":output", title=title)
                     if update.get("status") in {None, "pending", "in_progress"} and update.get("title"):
                         await emit("job_progress", f"Using {update['title']}")

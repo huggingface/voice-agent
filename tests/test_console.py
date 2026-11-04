@@ -155,12 +155,13 @@ def test_native_public_text_and_tool_output():
         hermes.io.read = AsyncMock(side_effect=[
             {"method": "session/update", "params": {"update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "private thought"}}}},
             {"method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "messageId": "m", "content": {"type": "text", "text": "Public reply"}}}},
-            {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Terminal", "rawInput": {"command": "pwd"}}}},
+            {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": "t", "title": "Terminal", "rawInput": None, "content": [{"type": "content", "content": {"type": "text", "text": "pwd"}}]}}},
             {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "tool output"}}]}}},
             {"id": 1, "result": {"stopReason": "end_turn"}},
         ])
         await hermes.run("build", "/workspace", "session", emit)
         assert records[-1][0] == "tool output"
+        assert records[-2][1]["stream"] == "tool" and records[-2][0] == "pwd"
         assert "private thought" not in json.dumps(records) and "user echo" not in json.dumps(records)
 
     asyncio.run(run())
