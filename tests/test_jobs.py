@@ -18,6 +18,7 @@ class FakeAgent:
         self.started = asyncio.Event()
         self.finish = asyncio.Event()
         self.closed = False
+        self.answers = []
 
     async def run(self, prompt, cwd, session_id, emit):
         self.turns.append((prompt, session_id))
@@ -27,11 +28,17 @@ class FakeAgent:
             raise RuntimeError("Backend unavailable")
         if prompt == "ask":
             await emit("job_waiting", "Allow the command?", request={"id": "r1"})
+        if prompt in {"question", "codex-question"}:
+            method = "question" if prompt == "question" else "item/tool/requestUserInput"
+            await emit("job_waiting", "Which port?", request={"id": "q1", "method": method,
+                       "params": {"questions": [{"id": "port", "question": "Which port?"}]}})
         await self.finish.wait()
         return {"message": f"Finished {prompt}", "state": "completed", "session_id": "fake-session"}
 
     async def respond(self, request_id, response):
+        self.answers.append((request_id, response))
         self.finish.set()
+        await asyncio.sleep(0)  # The native turn can finish before its reply RPC.
 
     async def interrupt(self):
         self.finish.set()
@@ -53,9 +60,11 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
         import claude_agent_sdk as sdk
 
         events = []
+        messages = []
 
         async def emit(kind, message, **kwargs):
             events.append((kind, kwargs))
+            messages.append(message)
 
         async def claude_response():
             yield sdk.ResultMessage("success", 0, 0, False, 1, "claude-session")
@@ -100,7 +109,7 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
             for kind, props in [
                 ("session.status", {"status": {"type": "busy"}}),
                 ("permission.asked", {"id": "p1", "permission": "bash"}),
-                ("question.asked", {"id": "q1"}),
+                ("question.asked", {"id": "q1", "questions": [{"question": "Which port?"}]}),
                 ("session.status", {"status": {"type": "idle"}}),
             ]:
                 yield "data: " + json.dumps({"type": kind, "properties": {
@@ -115,6 +124,9 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
         opencode._request.assert_any_await("POST", "/permission/p1/reply", json={"reply": "once"})
         waiting = [data["request"] for kind, data in events if kind == "job_waiting"]
         self.assertEqual([(r["id"], r["method"]) for r in waiting], [("q1", "question")])
+        self.assertIn("Which port?", messages)
+        # Native idle can arrive before HTTP acknowledges the answer.
+        opencode._request.side_effect = lambda *a, **kw: opencode._requests.clear()
         await opencode.respond("q1", {"answers": [["blue"]]})
         opencode._request.assert_awaited_with("POST", "/question/q1/reply",
                                             json={"answers": [["blue"]]})
@@ -186,9 +198,20 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
             waiting = await wait_for(manager, "job_waiting")
             self.assertEqual((await manager.get_status(job["job_id"]))["state"], "waiting_for_user")
             manager.acknowledge(waiting["event_id"])  # Spoken is not answered.
+            with self.assertRaisesRegex(ValueError, "not a question"):
+                await manager.answer_question(job["job_id"], [["yes"]])
             await manager.respond_to_request(job["job_id"], "r1", {"decision": "deny"})
             await wait_for(manager, "job_done")
             self.assertEqual([event["type"] for event in manager.pending_notifications()], ["job_done"])
+            for prompt in ["question", "codex-question"]:
+                question = await manager.start_agent("fake", prompt)
+                await wait_for(manager, "job_waiting")
+                await manager.answer_question(question["job_id"], [["8080"]])
+                await wait_for(manager, "job_done")
+                response = {"answers": [["8080"]]} if prompt == "question" else {
+                    "answers": {"port": {"answers": ["8080"]}}}
+                self.assertEqual(manager._runners[question["job_id"]].answers, [("q1", response)])
+                self.assertEqual((await manager.get_status(question["job_id"]))["state"], "completed")
             bad = await manager.start_agent("fake", "fail")
             event = await wait_for(manager, "job_failed")
             self.assertEqual(event["job_id"], bad["job_id"])

@@ -11,6 +11,8 @@ manager = JobManager()  # ~/.local/share/voice-agent
 job = await manager.start_agent("claude", "Build a personal website")
 status = await manager.get_status(job["job_id"])
 await manager.send_followup(job["job_id"], "Use a blue background")
+# For an ordinary question, using one answer group per question:
+# await manager.answer_question(job["job_id"], [["8080"]])
 # await manager.stop_agent(job["job_id"])
 
 # At application shutdown, not on a temporary voice disconnection:
@@ -71,6 +73,23 @@ can answer using:
 await manager.respond_to_request(job_id, request_id, response)
 ```
 
+Ordinary questions can instead use the guarded common method:
+
+```python
+await manager.answer_question(job_id, [["8080"]])
+```
+
+Each inner list contains the answer(s) to one question. This accepts only a
+pending `question` or Codex `item/tool/requestUserInput` request. It rejects
+permission/approval requests before calling a backend. OpenCode and Hermes use
+the common answer groups; Codex receives answers keyed by its native question
+IDs. The voice host can expose this question-only path while keeping permission
+answers behind the user's buttons. OpenCode question events carry their actual
+question text so the voice model can relay it.
+
+A turn can finish before the reply RPC is acknowledged. In that case a late
+acknowledgment retains its completed state and completion notification.
+
 Responses use the native backend's schema:
 
 - Claude tool permissions: `{"decision": "allow"}` or `{"decision": "deny"}`.
@@ -121,3 +140,8 @@ Read-only native checks also established a Claude SDK control connection, a
 Codex initialization/empty-thread handshake, and an OpenCode server/session/
 OpenAPI connection. No model prompts were sent. Inference, real editing,
 microphone playback, hosted HF auth and app integration remain live checks.
+
+The OpenCode 1.19.5 control check also created a session and observed native
+HTTP/SSE `message.part.updated` events from a `noReply=true` user message. The
+upstream prompt path returns before the model loop for that flag; no inference
+was requested. Ordinary question replies and completion races are covered offline.

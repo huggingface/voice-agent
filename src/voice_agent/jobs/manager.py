@@ -161,6 +161,10 @@ class JobManager:
         if str(request_id) not in requests:
             raise ValueError("This request is no longer pending")
         await self._runners[job_id].respond(request_id, response)
+        # The turn may finish while its reply RPC is being acknowledged. Do
+        # not turn a completed job back into a running one with a late reply.
+        if self._requests.get(job_id) is not requests:
+            return {"job_id": job_id, "accepted": True}
         requests.pop(str(request_id))
         matches = [key for key, event in self._pending.items()
                    if event["job_id"] == job_id and event["type"] == "job_waiting"
@@ -172,6 +176,29 @@ class JobManager:
         job.state = "waiting_for_user" if remaining else "running"
         self._event(job, "job_progress", "Request answered")
         return {"job_id": job_id, "accepted": True}
+
+    async def answer_question(self, job_id: str, answers: list[list[str]]) -> dict:
+        """Answer the current ordinary question; never a tool approval request."""
+        job = self._job(job_id)
+        request = job.request or {}
+        method = request.get("method")
+        if method not in {"question", "item/tool/requestUserInput"}:
+            raise ValueError("The current request is not a question; permissions need a user decision")
+        if not isinstance(answers, list) or not answers or any(
+            not isinstance(group, list) or not group or any(not isinstance(a, str) for a in group)
+            for group in answers
+        ):
+            raise ValueError("Provide one non-empty list of answer strings per question")
+        params = request.get("params") or {}
+        questions = params.get("questions") or []
+        if len(answers) != (len(questions) or 1):
+            raise ValueError("Provide one answer group for each pending question")
+        response = {"answers": answers}
+        if method == "item/tool/requestUserInput":
+            if not questions or any(not q.get("id") for q in questions):
+                raise ValueError("Codex did not provide question ids")
+            response = {"answers": {q["id"]: {"answers": a} for q, a in zip(questions, answers)}}
+        return await self.respond_to_request(job_id, str(request["id"]), response)
 
     async def _work(self, job: Job) -> None:
         runner = self._runners.get(job.job_id)
