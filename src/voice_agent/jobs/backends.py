@@ -528,12 +528,16 @@ class HermesBackend:
                                   if str(o.get("kind", "")).startswith(prefix)), default_id)
                 result = {"outcome": {"outcome": "selected", "optionId": option_id}}
         await self.io.send({"jsonrpc": "2.0", "id": req["id"], "result": result})
-        del self._requests[request_id]
+        self._requests.pop(request_id, None)
 
     async def interrupt(self):
         if self.io.process and self.session_id:
-            self._id += 1
-            await self.io.send({"jsonrpc": "2.0", "id": self._id, "method": "session/cancel",
+            for req_id, req in list(self._requests.items()):
+                result = ({"action": "cancel"} if req["method"] == "elicitation/create"
+                          else {"outcome": {"outcome": "cancelled"}})
+                await self.io.send({"jsonrpc": "2.0", "id": req["id"], "result": result})
+                self._requests.pop(req_id, None)
+            await self.io.send({"jsonrpc": "2.0", "method": "session/cancel",
                                 "params": {"sessionId": self.session_id}})
 
     async def close(self):

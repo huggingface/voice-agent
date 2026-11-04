@@ -191,6 +191,22 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
         hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 11, "result": {
             "outcome": {"outcome": "selected", "optionId": "skip"}}})
 
+        hermes.io.process = object()
+        hermes.session_id = "hermes-session"
+        hermes.io.send.reset_mock()
+        hermes._requests = {
+            "p7": {"id": 12, "method": "session/request_permission", "kind": "permission", "options": []},
+            "q8": {"id": 13, "method": "elicitation/create", "kind": "question", "multi": False},
+        }
+        await hermes.interrupt()
+        self.assertEqual(hermes._requests, {})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 12, "result": {
+            "outcome": {"outcome": "cancelled"}}})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 13, "result": {
+            "action": "cancel"}})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "method": "session/cancel",
+                                         "params": {"sessionId": "hermes-session"}})
+
     async def test_background_followup_and_reconnect(self):
         with tempfile.TemporaryDirectory() as root:
             backend = FakeAgent()
