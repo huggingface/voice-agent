@@ -14,6 +14,7 @@ class ControlledAgent:
         self.started = asyncio.Queue()
 
     async def run(self, prompt, cwd, session_id, emit):
+        self.emit = emit
         finish = asyncio.Event()
         self.finish = finish
         self.turns.append((prompt, session_id))
@@ -30,6 +31,8 @@ class ControlledAgent:
 
     async def interrupt(self):
         self.interrupts += 1
+        if getattr(self, "late_prompt", False):
+            await self.emit("job_waiting", "Late permission", request={"id": "late", "method": "permission"})
         self.finish.set()
 
     async def close(self):
@@ -47,6 +50,16 @@ def test_queue_native_steer_and_interrupt_continue(tmp_path):
                 queued = await jobs.queue_followup(jid, "later")
                 receipt = next(l for l in (await jobs.activity(jid))["lines"] if l["text"] == "later")
                 assert queued["delivery"] == receipt["delivery"] == "queued"
+                if native:
+                    saved = tmp_path / "restart"
+                    saved.mkdir()
+                    for name in ("jobs.json", "events.jsonl"):
+                        (saved / name).write_bytes((jobs.root / name).read_bytes())
+                    restored = JobManager(saved, backends={})
+                    restored_rows = {l["id"]: l for l in (await restored.activity(jid))["lines"]}
+                    assert restored_rows[receipt["id"]]["delivery"] == "cancelled"
+                    assert (await restored.get_status(jid))["state"] == "disconnected"
+                    await restored.close()
                 assert len(agent.turns) == 1 and agent.interrupts == 0
                 result = await jobs.steer_agent(jid, "focus now")
                 assert result["delivery"] == ("steered" if native else "interrupted_and_sent")
@@ -70,8 +83,10 @@ def test_queue_native_steer_and_interrupt_continue(tmp_path):
                     pass
                 else:
                     raise AssertionError("steering answered/bypassed a pending permission")
+                agent.late_prompt = True
                 await jobs.stop_agent(jid)
                 assert (await jobs.get_status(jid))["queued"] == []
+                assert not jobs.pending_notifications()
                 if not native:
                     rows = {l["id"]: l for l in (await jobs.activity(jid))["lines"]}
                     assert rows[receipt["id"]]["delivery"] == "cancelled"
@@ -80,23 +95,30 @@ def test_queue_native_steer_and_interrupt_continue(tmp_path):
 
         # Native steering can lose a race with normal completion. Start the
         # correction in the same session rather than losing or duplicating it.
-        agent = ControlledAgent()
-        jobs = JobManager(tmp_path / "race", backends={"fake": lambda: agent})
-        try:
-            jid = (await jobs.start_agent("fake", "initial"))["job_id"]
-            await asyncio.wait_for(agent.started.get(), 2)
+        for race in ("native", "interrupt"):
+            agent = ControlledAgent(native=race == "native")
+            jobs = JobManager(tmp_path / race, backends={"fake": lambda: agent})
+            try:
+                jid = (await jobs.start_agent("fake", "initial"))["job_id"]
+                await asyncio.wait_for(agent.started.get(), 2)
 
-            async def raced(text):
-                agent.finish.set()
-                await asyncio.sleep(0)
-                raise TurnEnded("Already finished")
-            agent.steer = raced
-            result = await jobs.steer_agent(jid, "correction")
-            assert result["delivery"] == "started"
-            await asyncio.wait_for(agent.started.get(), 2)
-            assert agent.turns == [("initial", None), ("correction", "same-session")]
-        finally:
-            await jobs.close()
+                async def raced(text=None):
+                    agent.finish.set()
+                    await asyncio.sleep(0)
+                    if race == "native":
+                        raise TurnEnded("Already finished")
+                    raise RuntimeError("Interrupt reply arrived after completion")
+                if race == "native":
+                    agent.steer = raced
+                else:
+                    agent.interrupt = raced
+                result = await jobs.steer_agent(jid, "correction")
+                assert result["delivery"] == "started"
+                await asyncio.wait_for(agent.started.get(), 2)
+                assert agent.turns == [("initial", None), ("correction", "same-session")]
+            finally:
+                agent.interrupt = ControlledAgent.interrupt.__get__(agent)
+                await jobs.close()
 
     asyncio.run(asyncio.wait_for(run(), 10))
 

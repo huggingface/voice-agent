@@ -72,6 +72,8 @@ class JobManager:
                 if job.state in {"starting", "running", "stopping", "waiting_for_user"}:
                     job.state = "disconnected"
                     job.message = "App restarted; send a follow-up to resume this session."
+                    for text, input_id in zip(job.queued, job.queued_ids):
+                        self._input(job, text, input_id, "cancelled")
                     job.queued.clear()
                     job.queued_ids.clear()
                     job.request = None
@@ -257,16 +259,21 @@ class JobManager:
                     except TurnEnded:
                         self._delivery_modes.pop(input_id, None)  # Finished before interruption.
                     except Exception:
-                        self._redirecting.pop(job_id, None)
-                        if input_id in job.queued_ids:
-                            pos = job.queued_ids.index(input_id)
-                            job.queued_ids.pop(pos)
-                            job.queued.pop(pos)
-                        self._sent.pop(input_id, None)
-                        self._delivery_modes.pop(input_id, None)
-                        self._input(job, text, input_id, "failed")
-                        self._save()
-                        raise
+                        if job_id not in self._active_inputs:
+                            # The old turn ended before the interrupt reply;
+                            # its correction is safe to start without that ack.
+                            self._delivery_modes.pop(input_id, None)
+                        else:
+                            self._redirecting.pop(job_id, None)
+                            if input_id in job.queued_ids:
+                                pos = job.queued_ids.index(input_id)
+                                job.queued_ids.pop(pos)
+                                job.queued.pop(pos)
+                            self._sent.pop(input_id, None)
+                            self._delivery_modes.pop(input_id, None)
+                            self._input(job, text, input_id, "failed")
+                            self._save()
+                            raise
                 except TurnEnded:
                     self._sent[input_id] = sent
                     self._enqueue(job, text, input_id, first=True)
@@ -373,6 +380,8 @@ class JobManager:
                     if "session_id" in extra:
                         job.session_id = extra.pop("session_id")
                     if kind == "job_waiting":
+                        if job.state == "stopping":
+                            return  # late prompts cannot turn a stopped turn back into a waiting one
                         job.state = "waiting_for_user"
                         job.request = extra.get("request")
                         if job.request:
