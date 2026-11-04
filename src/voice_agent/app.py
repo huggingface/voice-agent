@@ -38,6 +38,7 @@ Ask before stopping a job."""
 
 AGENTS = ["claude", "codex", "opencode"]
 HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
+MASCOTS = ("hug", "mumble", "pip", "hoot", "hf")  # default mascots in face/characters.js; hf is the earlier A2
 
 
 class App:
@@ -194,7 +195,7 @@ class App:
         while True:
             ev = await self.jobs.events.get()
             if ev.get("type") == "job_started":
-                await self.face.send(type="identity", who=ev.get("agent", "hf"))
+                await self.face.send(type="identity", who=ev.get("agent", "default"))
             if ev.get("type") == "job_waiting":
                 await self._ask(ev)
             await self._announce(ev)
@@ -205,7 +206,7 @@ class App:
 
         self.loop = asyncio.get_running_loop()
         await self.face.start()
-        await self.face.send(type="identity", who="hf")
+        await self.face.send(type="identity", who="default")
         if ready:
             ready.set()
         self.audio = Audio(self.rate, self.session.send_audio, self._level_sender(asyncio.get_running_loop()),
@@ -258,6 +259,7 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8770, help="local port for the face page")
     p.add_argument("--no-window", action="store_true", help="open the face in the browser instead of a floating window")
     p.add_argument("--size", type=float, default=1.0, help="scale of the mascot and its window, e.g. 0.7 or 1.5")
+    p.add_argument("--mascot", default="hug", choices=MASCOTS, help="the default mascot")
     p.add_argument("--keyboard", action="store_true", help="show a small keyboard key on the mascot (typing works anyway)")
     p.add_argument("--no-echo-cancellation", action="store_true", help="turn off echo cancellation (use headphones)")
     a = p.parse_args()
@@ -270,7 +272,7 @@ def main() -> None:
         import webview
     except ImportError:
         webview = None
-    page = f"{app.face.url}?size={a.size:g}" + ("&keyboard=1" if a.keyboard else "")
+    page = f"{app.face.url}?size={a.size:g}&mascot={a.mascot}" + ("&keyboard=1" if a.keyboard else "")
     if a.no_window or webview is None:
         threading.Timer(1.0, webbrowser.open, [page]).start()
         asyncio.run(app.run())
