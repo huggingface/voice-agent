@@ -11,6 +11,8 @@ manager = JobManager()  # ~/.local/share/voice-agent
 job = await manager.start_agent("claude", "Build a personal website")
 status = await manager.get_status(job["job_id"])
 await manager.send_followup(job["job_id"], "Use a blue background")
+# For an ordinary question, using one answer group per question:
+# await manager.answer_question(job["job_id"], [["8080"]])
 # await manager.stop_agent(job["job_id"])
 
 # At application shutdown, not on a temporary voice disconnection:
@@ -26,6 +28,12 @@ The adapters use Claude Agent SDK, Codex app-server over stdio, a loopback
 OpenCode HTTP/SSE server, and Hermes ACP (`hermes acp`) over stdio. Runtime Python dependencies are `claude-agent-sdk` and
 `httpx` (imported only for the backend that needs them). The manager itself and
 its fake-backend checks use the standard library. Python 3.11 or later is needed.
+
+`installed_agents()` returns registered agents whose executables are found, including
+Claude’s bundled SDK CLI and its standard install locations. It never launches a
+process or checks login. Native starts reject a missing executable before creating
+a job, workspace or start event. The app can pass this list into the voice session
+at startup; installing a CLI or configuring credentials are separate steps.
 
 Follow-ups are **queued for the next turn** in the same backend session. The
 tool response says `delivery: queued`; it does not claim live steering. A stop
@@ -64,6 +72,23 @@ can answer using:
 ```python
 await manager.respond_to_request(job_id, request_id, response)
 ```
+
+Ordinary questions can instead use the guarded common method:
+
+```python
+await manager.answer_question(job_id, [["8080"]])
+```
+
+Each inner list contains the answer(s) to one question. This accepts only a
+pending `question` or Codex `item/tool/requestUserInput` request. It rejects
+permission/approval requests before calling a backend. OpenCode and Hermes use
+the common answer groups; Codex receives answers keyed by its native question
+IDs. The voice host can expose this question-only path while keeping permission
+answers behind the user's buttons. OpenCode question events carry their actual
+question text so the voice model can relay it.
+
+A turn can finish before the reply RPC is acknowledged. In that case a late
+acknowledgment retains its completed state and completion notification.
 
 Responses use the native backend's schema:
 
@@ -112,7 +137,8 @@ sent to a model automatically. An explicit follow-up resumes the saved session.
 This does not reconnect to old processes or control a PID read from disk.
 Recent-action history starts fresh after restart; the journal retains it.
 
-Four small offline checks cover automatic approvals and question handoff, background work and
+Five small offline checks cover CLI discovery, missing-executable rejection,
+automatic approvals and question handoff, background work and
 queued follow-ups, notification replay/acknowledgment, stop, request handoff and failure:
 
 ```bash
@@ -123,3 +149,8 @@ Read-only native checks also established a Claude SDK control connection, a
 Codex initialization/empty-thread handshake, and an OpenCode server/session/
 OpenAPI connection. No model prompts were sent. Inference, real editing,
 microphone playback, hosted HF auth and app integration remain live checks.
+
+The OpenCode 1.19.5 control check also created a session and observed native
+HTTP/SSE `message.part.updated` events from a `noReply=true` user message. The
+upstream prompt path returns before the model loop for that flag; no inference
+was requested. Ordinary question replies and completion races are covered offline.

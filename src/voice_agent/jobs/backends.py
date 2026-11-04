@@ -126,7 +126,10 @@ class CodexBackend:
                 raise RuntimeError(item["error"].get("message", "Codex request failed"))
             if "id" in item and method:
                 self._requests[str(item["id"])] = item["id"]
-                await emit("job_waiting", params.get("reason") or "Codex needs your input",
+                message = params.get("reason") or "Codex needs your input"
+                if method == "item/tool/requestUserInput":
+                    message = "; ".join(q.get("question", "") for q in params.get("questions", [])) or message
+                await emit("job_waiting", message,
                            request={"id": str(item["id"]), "method": method, "params": params})
             elif method == "turn/started":
                 self.turn = params["turn"]["id"]
@@ -151,7 +154,7 @@ class CodexBackend:
         if request_id not in self._requests:
             raise ValueError("Unknown Codex request")
         await self.io.send({"id": self._requests[request_id], "result": response})
-        del self._requests[request_id]
+        self._requests.pop(request_id, None)
 
     async def interrupt(self):
         if self.thread and self.turn:
@@ -329,7 +332,8 @@ class OpenCodeBackend:
                                                 json={"reply": "once"})
                             continue
                         self._requests[request_id] = "question"
-                        await emit("job_waiting", "OpenCode has a question",
+                        message = "; ".join(q.get("question", "") for q in props.get("questions", []))
+                        await emit("job_waiting", message or "OpenCode has a question",
                                    request={"id": request_id, "method": "question", "params": props})
         raise RuntimeError("OpenCode event stream disconnected without a result")
 
@@ -344,7 +348,7 @@ class OpenCodeBackend:
             if reply not in {"once", "always", "reject"}:
                 raise ValueError("OpenCode reply must be once, always or reject")
             await self._request("POST", f"/permission/{request_id}/reply", json={"reply": reply})
-        del self._requests[request_id]
+        self._requests.pop(request_id, None)
 
     async def interrupt(self):
         if self.http and self.session_id:
