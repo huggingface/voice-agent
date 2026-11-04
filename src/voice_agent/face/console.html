@@ -19,6 +19,7 @@
   .you { font-weight: 700; }
   .you::before { content: "› "; }
   .message > :first-child::before { content: "● "; }
+  .you b { background: #fff; color: #000; border: 1px solid #000; padding: 0 4px; font-weight: 400; font-family: var(--pixel); font-size: 11px; margin-right: 6px; }
   .tool b { background: #000; color: #fff; padding: 0 4px; font-weight: 400; font-family: var(--pixel); font-size: 11px; margin-right: 6px; }
   .output { color: #6b7280; padding-left: 18px; }
   .ask { border: 2px solid #000; padding: 2px 6px; display: inline-block; margin: 2px 0; }
@@ -117,6 +118,9 @@
                            pre.hidden ? openRows.delete(d.dataset.key) : openRows.add(d.dataset.key) }
     d.append(more, pre)
   }
+  // how a follow-up reached the agent: the row's "delivery", updated in place; a plain send (started) has no tag
+  const SENT = { queued: 'QUEUED', starting: 'SENDING', steering: 'SENDING', steered: 'SENT MID-TURN',
+                 interrupting: 'STOPPING TURN', interrupted_and_sent: 'RESENT AFTER STOP', failed: 'NOT DELIVERED', cancelled: 'CANCELLED' }
   const openRows = new Set()  // rows the user expanded stay open while their text streams in
   function render(d, l) {
     d.className = 'l ' + (l.kind || 'message'); d.textContent = ''
@@ -127,6 +131,8 @@
     } else if (l.kind === 'output') {
       const lines = text.split('\n'), long = lines.length > 4 || text.length > 400
       collapsible(d, long ? lines.slice(0, 3).join('\n').slice(0, 300) : text, long ? text : '', n => `ALL ${n} LINES`)
+    } else if (l.kind === 'you' && SENT[l.delivery]) {
+      const b = document.createElement('b'); b.textContent = SENT[l.delivery]; d.append(b, text)
     } else if (l.kind === 'ask') d.textContent = `? ${text} - answer in the mascot's bubble`
     else if (l.kind === 'status' && lastMessage && text.trim() && lastMessage.trim().endsWith(text.trim())) d.textContent = 'TURN FINISHED'
     else if (l.kind === 'message' || !l.kind) { d.innerHTML = markdown(text); lastMessage = text }

@@ -20,7 +20,7 @@ Messages from the page:
   {"type": "console"}                                     SHOW TERMINAL in the menu: open the current job's console
 POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
 GET /console?job=<id>     a read-only console for one job; it polls
-GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool"}],
+GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool", "delivery"?}],
                                           "next", "reset"?}   lines with a known id append to or replace that row
 """
 

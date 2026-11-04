@@ -112,8 +112,20 @@ def test_native_public_text_and_tool_output():
                 records.append((message, kwargs))
 
         async def response():
-            yield sdk.AssistantMessage([sdk.ThinkingBlock("private thought", "sig"), sdk.TextBlock("Public reply"),
-                                        sdk.ToolUseBlock("t1", "Bash", {"command": "pwd"})], "fake")
+            for event in [
+                {"type": "message_start", "message": {"id": "m"}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "private thought"}},
+                {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Public "}},
+                {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "reply"}},
+                {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}},
+                {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": '{"command":"pwd"}'}},
+            ]:
+                yield sdk.StreamEvent("event", "session", event)
+            # Complete messages can contain one block, whose list index differs from the API index.
+            yield sdk.AssistantMessage([sdk.TextBlock("Public reply")], "fake", message_id="m")
+            yield sdk.AssistantMessage([sdk.ToolUseBlock("t1", "Bash", {"command": "pwd"})], "fake", message_id="m")
             yield sdk.UserMessage([sdk.ToolResultBlock("t1", "tool output")])
             yield sdk.ResultMessage("success", 0, 0, False, 1, "session")
 
@@ -123,6 +135,10 @@ def test_native_public_text_and_tool_output():
             await claude.run("build", "/workspace", None, emit)
         assert any(text == "tool output" for text, _ in records)
         assert any(meta["stream"] == "tool" and "pwd" in text for text, meta in records)
+
+        text_rows = [meta["entry_id"] for text, meta in records if meta["stream"] == "assistant"]
+        assert len(text_rows) == 4 and len(set(text_rows)) == 1  # empty + two chunks + snapshot
+        assert any(meta.get("append") and text == '{"command":"pwd"}' for text, meta in records)
 
         codex = CodexBackend()
         codex.io.process, codex.thread = object(), "session"

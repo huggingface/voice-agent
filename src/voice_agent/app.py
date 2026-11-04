@@ -36,6 +36,8 @@ When a job needs permission, say what it wants to do and ask the user to click A
 you cannot answer permission requests yourself. When a job asks a question, read it to the user and pass
 their answer on with answer_question.
 When the user shares files or a screenshot, pass their full paths to the coding agent in the task or a follow-up.
+While a job is working, use steer_agent when the user changes direction or wants something done now, and
+queue_followup for things to do after the current turn. Tell the user which one happened ("delivery" in the result).
 Ask before stopping a job."""
 
 try:  # the agents the jobs backend supports; Hermes appears here once it is registered
@@ -179,9 +181,16 @@ class App:
         def pick(jid):
             return jid or self.current_job
 
-        async def send_followup(text: str, job_id: str | None = None) -> dict:
-            result = await jobs.send_followup(pick(job_id), text)
-            agent = (await jobs.get_status(pick(job_id))).get("agent")
+        async def follow(how: str, text: str, job_id: str | None) -> dict:
+            jid = pick(job_id)
+            send = getattr(jobs, how, None)
+            if send is not None:
+                result = await send(jid, text)
+            else:  # an older jobs manager: it can only queue, so say so rather than pretend
+                result = await jobs.send_followup(jid, text)
+                if how == "steer_agent":
+                    result = {**result, "note": "steering is not available; queued instead"}
+            agent = (await jobs.get_status(jid)).get("agent")
             if agent:
                 await self.face.send(type="identity", who=agent)  # the agent is back at work
             return result
@@ -192,9 +201,12 @@ class App:
                 "cwd": {"type": "string", "description": "Optional working folder."}}}, start_agent)
         self.tools.add("get_status", "Recent progress of a job: state, latest actions, files.", {
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.get_status(pick(job_id)))
-        self.tools.add("send_followup", "Send a follow-up instruction to a job.", {
-            "type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}},
-            send_followup)
+        follow_args = {"type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}}
+        self.tools.add("steer_agent", "Deliver an instruction into the job's current turn now (change of direction,"
+                       " 'stop doing X', 'actually do Y'). Edits so far are kept.", follow_args,
+                       lambda text, job_id=None: follow("steer_agent", text, job_id))
+        self.tools.add("queue_followup", "Queue an instruction for after the job's current turn ('also, afterwards...').",
+                       follow_args, lambda text, job_id=None: follow("queue_followup", text, job_id))
         self.tools.add("answer_question", "Pass the user's answer to a question a job asked (not a permission request).", {
             "type": "object", "required": ["answers"], "properties": {"job_id": job_id, "answers": {
                 "type": "array", "description": "One list of answer strings per question, e.g. [[\"8080\"]].",
