@@ -27,6 +27,12 @@ OpenCode HTTP/SSE server. Runtime Python dependencies are `claude-agent-sdk` and
 `httpx` (imported only for the backend that needs them). The manager itself and
 its fake-backend checks use the standard library. Python 3.11 or later is needed.
 
+`installed_agents()` returns registered agents whose executables are found, including
+Claude’s bundled SDK CLI and its standard install locations. It never launches a
+process or checks login. Native starts reject a missing executable before creating
+a job, workspace or start event. The app can pass this list into the voice session
+at startup; installing a CLI or configuring credentials are separate steps.
+
 Follow-ups are **queued for the next turn** in the same backend session. The
 tool response says `delivery: queued`; it does not claim live steering. A stop
 discards queued follow-ups, requests a native interrupt, and closes the owned
@@ -103,7 +109,8 @@ sent to a model automatically. An explicit follow-up resumes the saved session.
 This does not reconnect to old processes or control a PID read from disk.
 Recent-action history starts fresh after restart; the journal retains it.
 
-Four small offline checks cover automatic approvals and question handoff, background work and
+Five small offline checks cover CLI discovery, missing-executable rejection,
+automatic approvals and question handoff, background work and
 queued follow-ups, notification replay/acknowledgment, stop, request handoff and failure:
 
 ```bash

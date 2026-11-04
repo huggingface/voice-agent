@@ -1,4 +1,4 @@
-"""Four offline smoke checks; no model, mic or hosted endpoint is contacted."""
+"""Five offline smoke checks; no model, mic or hosted endpoint is contacted."""
 
 import asyncio
 import json
@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from voice_agent.jobs import JobManager
+from voice_agent.jobs import JobManager, installed_agents
 from voice_agent.jobs.backends import ClaudeBackend, CodexBackend, OpenCodeBackend
 
 
@@ -118,6 +118,31 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
         await opencode.respond("q1", {"answers": [["blue"]]})
         opencode._request.assert_awaited_with("POST", "/question/q1/reply",
                                             json={"answers": [["blue"]]})
+
+    async def test_discovery_and_missing_cli(self):
+        # Passive lookup must neither run a CLI nor create a job for a missing one.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary = root / "codex"
+            binary.write_text("unused executable")
+            bundled = root / "_bundled" / "claude"
+            bundled.parent.mkdir()
+            bundled.write_text("unused SDK executable")
+            with patch("voice_agent.jobs.discovery.shutil.which", return_value=None), \
+                 patch("voice_agent.jobs.discovery._claude_candidates", return_value=[bundled]):
+                self.assertEqual(installed_agents(), [])
+                bundled.chmod(0o700)
+                self.assertEqual(installed_agents(), ["claude"])
+            binary.chmod(0o700)
+            with patch.dict("os.environ", {"PATH": str(root)}), \
+                 patch("voice_agent.jobs.discovery._claude_candidates", return_value=[]):
+                self.assertEqual(installed_agents(), ["codex"])
+                manager = JobManager(root / "jobs")
+                self.addAsyncCleanup(manager.close)
+                with self.assertRaisesRegex(ValueError, "claude is not installed"):
+                    await manager.start_agent("claude", "build")
+                self.assertEqual((await manager.get_status())["jobs"], [])
+                self.assertTrue(manager.events.empty())
 
     async def test_background_followup_and_reconnect(self):
         with tempfile.TemporaryDirectory() as root:
