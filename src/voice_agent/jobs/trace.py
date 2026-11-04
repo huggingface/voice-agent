@@ -84,7 +84,7 @@ def read_trace(root: Path, job_id: str, after: int | None = None) -> dict:
             else:
                 continue
             lines.append({"seq": cursor, "id": f"{run}:{ident}", "kind": stream,
-                          "tool": plain(title)[:200], "text": plain(event.get("message", "")),
+                          "tool": plain(title)[:200], "text": plain(event.get("console_message", event.get("message", ""))),
                           "append": kind == "job_trace" and bool(event.get("append"))})
         return {"lines": lines, "next": cursor, "more": cursor < size and cursor > start,
                 "reset": reset}
