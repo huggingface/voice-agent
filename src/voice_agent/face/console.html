@@ -18,10 +18,24 @@
   .l { white-space: pre-wrap; overflow-wrap: anywhere; }
   .you { font-weight: 700; }
   .you::before { content: "› "; }
-  .message::before { content: "● "; }
+  .message > :first-child::before { content: "● "; }
   .tool b { background: #000; color: #fff; padding: 0 4px; font-weight: 400; font-family: var(--pixel); font-size: 11px; margin-right: 6px; }
   .output { color: #6b7280; padding-left: 18px; }
   .ask { border: 2px solid #000; padding: 2px 6px; display: inline-block; margin: 2px 0; }
+  /* long tool details and output start collapsed; a click on the toggle opens them */
+  .more { font-family: var(--pixel); font-size: 10px; color: #6b7280; cursor: pointer; margin-left: 8px; user-select: none; }
+  .more:hover { color: #000; }
+  pre.full { margin: 4px 0 6px 18px; padding: 6px 8px; border-left: 3px solid #000; background: #f6f7f9; white-space: pre-wrap;
+             overflow-wrap: anywhere; font: inherit; color: #374151; }
+  /* minimal markdown in the agent's messages */
+  .message { white-space: normal; }
+  .message p { margin: 0 0 4px; white-space: pre-wrap; }
+  .message h1, .message h2, .message h3 { font-size: 13px; margin: 6px 0 2px; }
+  .message code { background: #f1f3f6; padding: 0 3px; }
+  .message pre { margin: 4px 0; padding: 6px 8px; background: #f6f7f9; border-left: 3px solid #000; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .message pre code { background: none; padding: 0; }
+  .message ul, .message ol { margin: 0 0 4px; padding-left: 22px; }
+  .message .u { text-decoration: underline; }
   .status { color: #6b7280; font-family: var(--pixel); font-size: 11px; }
   .foot { border-top: 2px solid #000; padding: 4px 10px 3px; font-family: var(--pixel); font-size: 10px; color: #6b7280; display: flex; }
   .foot .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
@@ -52,17 +66,78 @@
     c.map.forEach((row, y) => [...row].forEach((l, x) => { if (l !== '.') r += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c.pal[l]}"/>` }))
     return `<svg width="${Math.round(w)}" height="${h}" viewBox="0 0 ${cols} ${rows}" preserveAspectRatio="none" shape-rendering="crispEdges">${r}</svg>`
   }
+  const escHtml = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+  // Minimal markdown: code fences, inline code, bold, italics, headings, lists, links (shown, not clickable).
+  // The text is escaped first, so nothing the agent writes can become HTML.
+  function markdown(src) {
+    const inline = t => t.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>').replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<span class="u">$1</span> ($2)')
+    let out = '', list = null, para = []
+    const flush = () => { if (para.length) { out += `<p>${inline(para.join('\n'))}</p>`; para = [] } }
+    const close = () => { if (list) { out += `</${list}>`; list = null } }
+    const parts = escHtml(src).split(/^```[^\n]*\n?/m)
+    parts.forEach((part, i) => {
+      if (i % 2) { flush(); close(); out += `<pre><code>${part.replace(/\n$/, '')}</code></pre>`; return }
+      for (const ln of part.split('\n')) {
+        const h = ln.match(/^(#{1,3})\s+(.*)/), ul = ln.match(/^\s*[-*]\s+(.*)/), ol = ln.match(/^\s*\d+[.)]\s+(.*)/)
+        if (h) { flush(); close(); out += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>` }
+        else if (ul || ol) { flush(); const tag = ul ? 'ul' : 'ol'; if (list !== tag) { close(); out += `<${tag}>`; list = tag } out += `<li>${inline((ul || ol)[1])}</li>` }
+        else if (!ln.trim()) { flush(); close() }
+        else { close(); para.push(ln) }
+      }
+    })
+    flush(); close()
+    return out || '<p></p>'
+  }
+  // A tool's details are JSON: show the file, command or path it acts on, and keep the rest behind a toggle.
+  function toolSummary(text) {
+    try {
+      const v = JSON.parse(text)
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const key = ['file_path', 'path', 'command', 'cmd', 'pattern', 'url', 'query', 'description'].find(k => typeof v[k] === 'string')
+        const first = key ? v[key] : ''
+        const others = Object.entries(v).filter(([k]) => k !== key)
+          .map(([k, x]) => [k, typeof x === 'string' ? x : JSON.stringify(x, null, 2)])
+        const extra = others.map(([k, x]) => (others.length > 1 || !key ? `${k}:\n` : '') + x).join('\n')  // real newlines: a file's own lines
+        const short = first.split('\n')[0] || extra.split('\n')[0]
+        if (!extra || (!extra.includes('\n') && extra.length <= 120)) return { short: extra && first ? `${short}  - ${extra}` : short, rest: '' }
+        return { short, rest: first.includes('\n') ? `${first}\n${extra}` : extra }
+      }
+    } catch {}
+    const lines = text.split('\n')
+    return { short: lines[0], rest: lines.length > 1 || lines[0].length > 160 ? text : '' }
+  }
+  function collapsible(d, short, full, label) {
+    d.append(short)
+    if (!full) return
+    const n = full.split('\n').length, more = document.createElement('span'), pre = document.createElement('pre')
+    pre.className = 'full'; pre.textContent = full; pre.hidden = !openRows.has(d.dataset.key)
+    more.className = 'more'; more.textContent = (pre.hidden ? '▸ ' : '▾ ') + label(n)
+    more.onclick = () => { pre.hidden = !pre.hidden; more.textContent = (pre.hidden ? '▸ ' : '▾ ') + label(n)
+                           pre.hidden ? openRows.delete(d.dataset.key) : openRows.add(d.dataset.key) }
+    d.append(more, pre)
+  }
+  const openRows = new Set()  // rows the user expanded stay open while their text streams in
   function render(d, l) {
     d.className = 'l ' + (l.kind || 'message'); d.textContent = ''
-    if (l.kind === 'tool') { const b = document.createElement('b'); b.textContent = (l.tool || 'TOOL').toUpperCase(); d.append(b, l.text || '') }
-    else if (l.kind === 'ask') d.textContent = `? ${l.text} - answer in the mascot's bubble`
-    else d.textContent = l.text || ''
+    const text = l.text || ''
+    if (l.kind === 'tool') {
+      const b = document.createElement('b'); b.textContent = (l.tool || 'TOOL').toUpperCase(); d.append(b)
+      const { short, rest } = toolSummary(text); collapsible(d, short, rest, n => `${n} LINES`)
+    } else if (l.kind === 'output') {
+      const lines = text.split('\n'), long = lines.length > 4 || text.length > 400
+      collapsible(d, long ? lines.slice(0, 3).join('\n').slice(0, 300) : text, long ? text : '', n => `ALL ${n} LINES`)
+    } else if (l.kind === 'ask') d.textContent = `? ${text} - answer in the mascot's bubble`
+    else if (l.kind === 'status' && lastMessage && text.trim() && lastMessage.trim().endsWith(text.trim())) d.textContent = 'TURN FINISHED'
+    else if (l.kind === 'message' || !l.kind) { d.innerHTML = markdown(text); lastMessage = text }
+    else d.textContent = text
   }
+  let lastMessage = ''  // a turn's closing status often repeats the agent's last message: show that once
   // a line with a known id adds to that row (append: true) or replaces its text; others are new rows
   function add(l) {
     const key = l.id ?? l.seq, known = key != null && rows.get(key)
     if (known) { known.l = { ...known.l, ...l, text: l.append ? (known.l.text || '') + (l.text || '') : l.text }; render(known.d, known.l); return }
-    const d = document.createElement('div'), row = { d, l: { ...l } }; render(d, row.l); log.append(d); all.push(row)
+    const d = document.createElement('div'), row = { d, l: { ...l } }; d.dataset.key = key ?? ''; render(d, row.l); log.append(d); all.push(row)
     if (key != null) rows.set(key, row)
   }
   async function poll() {
