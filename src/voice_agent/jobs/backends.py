@@ -440,8 +440,11 @@ class HermesBackend:
                 if method == "session/request_permission":
                     tc = params.get("toolCall") or {}
                     options = params.get("options") or []
-                    self._requests[req_id] = {"id": item["id"], "method": method, "options": options}
-                    if str(tc.get("toolCallId", "")).startswith("clarify-"):
+                    is_clarify = str(tc.get("toolCallId", "")).startswith("clarify-")
+                    self._requests[req_id] = {"id": item["id"], "method": method,
+                                              "kind": "question" if is_clarify else "permission",
+                                              "options": options}
+                    if is_clarify:
                         await emit("job_waiting", tc.get("title") or "Hermes has a question",
                                    request={"id": req_id, "method": "question", "params": params})
                     else:
@@ -453,7 +456,9 @@ class HermesBackend:
                                    request={"id": req_id, "method": "permission",
                                             "tool": tc.get("kind") or "tool", "input": inp})
                 elif method == "elicitation/create":
-                    self._requests[req_id] = {"id": item["id"], "method": method}
+                    schema = ((params.get("requestedSchema") or {}).get("properties") or {}).get("answer") or {}
+                    self._requests[req_id] = {"id": item["id"], "method": method, "kind": "question",
+                                              "multi": schema.get("type") == "array"}
                     await emit("job_waiting", params.get("message") or "Hermes has a question",
                                request={"id": req_id, "method": "question", "params": params})
                 else:
@@ -469,12 +474,47 @@ class HermesBackend:
                 result = response
             elif "answers" in response and response["answers"]:
                 first = response["answers"][0]
-                ans = first[0] if isinstance(first, list) and first else first
+                choices = [str(x) for x in first] if isinstance(first, list) else [str(first)]
+                ans = choices if req.get("multi") else (choices[0] if choices else "")
                 result = {"action": "accept", "content": {"answer": ans}}
             elif "answer" in response:
-                result = {"action": "accept", "content": {"answer": response["answer"]}}
+                ans = response["answer"]
+                if req.get("multi") and not isinstance(ans, list):
+                    ans = [str(ans)] if ans != "" else []
+                elif not req.get("multi") and isinstance(ans, list):
+                    ans = ans[0] if ans else ""
+                result = {"action": "accept", "content": {"answer": ans}}
             else:
                 raise ValueError("Hermes question response needs action or answer")
+        elif req.get("kind") == "question":
+            if "outcome" in response:
+                result = response
+            else:
+                options = req.get("options") or []
+                action = response.get("action")
+                if action in {"decline", "cancel"}:
+                    val = "skip"
+                elif "answers" in response and response["answers"]:
+                    first = response["answers"][0]
+                    val = first[0] if isinstance(first, list) and first else first
+                elif "answer" in response:
+                    ans = response["answer"]
+                    val = ans[0] if isinstance(ans, list) and ans else ans
+                elif isinstance(response.get("content"), dict) and "answer" in response["content"]:
+                    ans = response["content"]["answer"]
+                    val = ans[0] if isinstance(ans, list) and ans else ans
+                else:
+                    raise ValueError("Hermes question response needs action or answer")
+                target = "skip" if val in {"", None, "skip", "Skip"} else str(val)
+                option_id = next((o["optionId"] for o in options
+                                  if o.get("optionId") == target or o.get("name") == target
+                                  or str(o.get("name", "")).lower() == target.lower()), None)
+                if option_id is None and target == "skip":
+                    option_id = next((o["optionId"] for o in options
+                                      if str(o.get("kind", "")).startswith("reject")), "skip")
+                if option_id is None:
+                    raise ValueError(f"Unknown Hermes clarify answer: {val}")
+                result = {"outcome": {"outcome": "selected", "optionId": option_id}}
         else:
             if "outcome" in response:
                 result = response

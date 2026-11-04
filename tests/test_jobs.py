@@ -134,6 +134,16 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
                     "options": [{"optionId": "allow_once", "kind": "allow_once"},
                                 {"optionId": "deny", "kind": "reject_once"}]}},
                 {"id": "q3", "method": "elicitation/create", "params": {"message": "Which port?"}},
+                {"id": "q4", "method": "elicitation/create", "params": {
+                    "message": "Which features?",
+                    "requestedSchema": {"type": "object", "properties": {
+                        "answer": {"type": "array", "items": {"type": "string", "enum": ["auth", "tls"]}}}}}},
+                {"id": "q5", "method": "session/request_permission", "params": {
+                    "toolCall": {"toolCallId": "clarify-1", "title": "Which port?", "kind": "other",
+                                 "rawInput": {"question": "Which port?", "choices": ["8080", "3000"]}},
+                    "options": [{"optionId": "choice-0", "kind": "allow_once", "name": "8080"},
+                                {"optionId": "choice-1", "kind": "allow_once", "name": "3000"},
+                                {"optionId": "skip", "kind": "reject_once", "name": "Skip"}]}},
                 {"id": 1, "result": {"stopReason": "end_turn"}},
             ])
             hermes._call = AsyncMock(side_effect=[{}, {"sessionId": "hermes-session"}, {}])
@@ -146,16 +156,24 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
                 "sessionId": "hermes-session", "modeId": "dont_ask"}))
             waiting = [data["request"] for kind, data in events if kind == "job_waiting"]
             self.assertEqual([(r["id"], r["method"]) for r in waiting],
-                             [("p2", "permission"), ("q3", "question")])
+                             [("p2", "permission"), ("q3", "question"), ("q4", "question"), ("q5", "question")])
             self.assertEqual(waiting[0]["input"], {"command": "rm -rf build"})
 
         hermes = HermesBackend()
         hermes.io.send = AsyncMock()
         hermes._requests = {
-            "p2": {"id": 7, "method": "session/request_permission",
+            "p2": {"id": 7, "method": "session/request_permission", "kind": "permission",
                    "options": [{"optionId": "allow_once", "kind": "allow_once"},
                                {"optionId": "deny", "kind": "reject_once"}]},
-            "q3": {"id": 8, "method": "elicitation/create"},
+            "q3": {"id": 8, "method": "elicitation/create", "kind": "question", "multi": False},
+            "q4": {"id": 9, "method": "elicitation/create", "kind": "question", "multi": True},
+            "q5": {"id": 10, "method": "session/request_permission", "kind": "question",
+                   "options": [{"optionId": "choice-0", "kind": "allow_once", "name": "8080"},
+                               {"optionId": "choice-1", "kind": "allow_once", "name": "3000"},
+                               {"optionId": "skip", "kind": "reject_once", "name": "Skip"}]},
+            "q6": {"id": 11, "method": "session/request_permission", "kind": "question",
+                   "options": [{"optionId": "choice-0", "kind": "allow_once", "name": "8080"},
+                               {"optionId": "skip", "kind": "reject_once", "name": "Skip"}]},
         }
         await hermes.respond("p2", {"decision": "allow"})
         hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 7, "result": {
@@ -163,6 +181,15 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
         await hermes.respond("q3", {"answers": [["8080"]]})
         hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 8, "result": {
             "action": "accept", "content": {"answer": "8080"}}})
+        await hermes.respond("q4", {"answers": [["auth", "tls"]]})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 9, "result": {
+            "action": "accept", "content": {"answer": ["auth", "tls"]}}})
+        await hermes.respond("q5", {"answer": "8080"})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 10, "result": {
+            "outcome": {"outcome": "selected", "optionId": "choice-0"}}})
+        await hermes.respond("q6", {"answer": "skip"})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 11, "result": {
+            "outcome": {"outcome": "selected", "optionId": "skip"}}})
 
     async def test_background_followup_and_reconnect(self):
         with tempfile.TemporaryDirectory() as root:
