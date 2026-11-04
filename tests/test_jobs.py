@@ -27,7 +27,7 @@ class FakeAgent:
         if prompt == "fail":
             raise RuntimeError("Backend unavailable")
         if prompt == "ask":
-            await emit("job_waiting", "Allow the command?", request={"id": "r1"})
+            await emit("job_waiting", "Allow the command?", request={"id": "r1", "method": "permission"})
         if prompt in {"question", "codex-question"}:
             method = "question" if prompt == "question" else "item/tool/requestUserInput"
             await emit("job_waiting", "Which port?", request={"id": "q1", "method": method,
