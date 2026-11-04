@@ -5,6 +5,7 @@
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -32,29 +33,59 @@ When asked how a job is going, call get_status and summarise it in plain words.
 Messages marked [background event] come from the system, not the user: tell the user briefly what happened.
 When a job is done, say where the result is and use display to show a link, or open_artifact to open it.
 When a job needs permission, say what it wants to do and ask the user to click Allow or Deny in the bubble;
-you cannot answer permission requests yourself.
+you cannot answer permission requests yourself. When a job asks a question, read it to the user and pass
+their answer on with answer_question.
 When the user shares files or a screenshot, pass their full paths to the coding agent in the task or a follow-up.
 Ask before stopping a job."""
 
-AGENTS = ["claude", "codex", "opencode"]
+try:  # the agents the jobs backend supports; Hermes appears here once it is registered
+    from .jobs.backends import BACKENDS
+    AGENTS = list(BACKENDS)
+except ImportError:
+    AGENTS = []
+ACTIVE = {"starting", "running", "waiting_for_user", "stopping"}  # job states that keep the agent on screen
 HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
 MASCOTS = ("hug", "mumble", "pip", "hoot")  # default mascots in face/characters.js
 
 
+def installed_agents() -> list[str]:
+    """The coding agents this machine can run (checked once, at startup, without launching any)."""
+    try:
+        from .jobs import installed_agents as found
+    except ImportError:
+        return []
+    return found()
+
+
+def agents_note(installed: list[str]) -> str:
+    missing = [a for a in AGENTS if a not in installed]
+    note = f"Installed coding agents: {', '.join(installed)}."
+    if missing:
+        note += (f" Not installed on this machine: {', '.join(missing)}. If the user asks for one of these,"
+                 " say it isn't installed and offer one that is.")
+    return note
+
+
 class App:
     def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None,
-                 echo_cancellation: bool = True):
+                 echo_cancellation: bool = True, agents: list[str] | None = None):
         self.echo_cancellation = echo_cancellation
+        self.agents = installed_agents() if agents is None else agents
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
         self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
-                               upload_dir=self.inbox)
+                               on_control=self._control, upload_dir=self.inbox)
+        self.paused = False
+        self._awake = asyncio.Event()  # set while not paused
+        self._awake.set()
+        self._main: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.tools = Tools()
         self.rate = rate
         self.audio = None
         self.current_job: str | None = None
         self._announced: set[str] = set()  # event ids already queued for speech
-        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS, self._play, self._on_voice_event, rate)
+        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS + "\n" + agents_note(self.agents),
+                                       self._play, self._on_voice_event, rate)
         self._add_display_tools()
         self.jobs = self._add_job_tools(jobs)
 
@@ -138,12 +169,21 @@ class App:
         job_id = {"type": "string", "description": "Optional; defaults to the current job."}
 
         async def start_agent(agent: str, task: str, cwd: str | None = None) -> dict:
+            if agent not in self.agents:
+                return {"error": f"{agent} is not installed on this machine", "installed": self.agents}
             result = await jobs.start_agent(agent, task, cwd=cwd)
             self.current_job = result.get("job_id", self.current_job)
             return result  # the face morphs on the job_started event
 
         def pick(jid):
             return jid or self.current_job
+
+        async def send_followup(text: str, job_id: str | None = None) -> dict:
+            result = await jobs.send_followup(pick(job_id), text)
+            agent = (await jobs.get_status(pick(job_id))).get("agent")
+            if agent:
+                await self.face.send(type="identity", who=agent)  # the agent is back at work
+            return result
 
         self.tools.add("start_agent", "Start a coding agent on a task in the background. Returns a job id at once.", {
             "type": "object", "required": ["agent", "task"], "properties": {
@@ -153,7 +193,12 @@ class App:
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.get_status(pick(job_id)))
         self.tools.add("send_followup", "Send a follow-up instruction to a job.", {
             "type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}},
-            lambda text, job_id=None: jobs.send_followup(pick(job_id), text))
+            send_followup)
+        self.tools.add("answer_question", "Pass the user's answer to a question a job asked (not a permission request).", {
+            "type": "object", "required": ["answers"], "properties": {"job_id": job_id, "answers": {
+                "type": "array", "description": "One list of answer strings per question, e.g. [[\"8080\"]].",
+                "items": {"type": "array", "items": {"type": "string"}}}}},
+            lambda answers, job_id=None: jobs.answer_question(pick(job_id), answers))
         self.tools.add("stop_agent", "Stop a job. Confirm with the user first.", {
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
         return jobs
@@ -191,6 +236,34 @@ class App:
         await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None,
                                   still_relevant=pending if eid else (lambda: True))
 
+    # --- pause and quit (the page's right-click / Esc menu) -----------------
+    async def _mic(self, pcm: bytes) -> None:
+        if not self.paused:
+            await self.session.send_audio(pcm)
+
+    async def _control(self, msg: dict) -> None:
+        if msg["type"] == "pause" and not self.paused:
+            self.paused = True
+            self._awake.clear()
+            if self.audio:
+                self.audio.clear()
+            if self.session.ws is not None:
+                await self.session.ws.close()  # job news waits; it is announced again on resume
+        elif msg["type"] == "resume" and self.paused:
+            self.paused = False
+            self._awake.set()
+        elif msg["type"] == "quit":
+            running = []
+            if self.jobs is not None:
+                running = [j for j in (await self.jobs.get_status()).get("jobs", []) if j.get("state") in ACTIVE]
+            if running and not msg.get("confirm"):
+                n = len(running)
+                await self.face.send(type="bubble", text=f"{n} job{'s are' if n > 1 else ' is'} still running. Quit and stop "
+                                     f"{'them' if n > 1 else 'it'}?", links=[],
+                                     ask={"action": "quit", "yes": "STOP AND QUIT", "no": "CANCEL"})
+            elif self._main:
+                self._main.cancel()  # run() stops the jobs (their sessions are saved) and the face server
+
     async def _forward_job_events(self) -> None:
         while True:
             ev = await self.jobs.events.get()
@@ -198,7 +271,15 @@ class App:
                 await self.face.send(type="identity", who=ev.get("agent", "default"))
             if ev.get("type") == "job_waiting":
                 await self._ask(ev)
+            if ev.get("type") in ("job_done", "job_failed"):
+                await self._home_unless_busy(ev.get("job_id"))
             await self._announce(ev)
+
+    async def _home_unless_busy(self, finished: str | None) -> None:
+        """At the end of an agent's turn, turn back into the default mascot, or into another agent still at work."""
+        jobs = (await self.jobs.get_status()).get("jobs", [])
+        busy = [j for j in jobs if j.get("job_id") != finished and j.get("state") in ACTIVE]
+        await self.face.send(type="identity", who=busy[-1]["agent"] if busy else "default")
 
     # --- run -------------------------------------------------------------
     async def run(self, ready: threading.Event | None = None) -> None:
@@ -209,7 +290,8 @@ class App:
         await self.face.send(type="identity", who="default")
         if ready:
             ready.set()
-        self.audio = Audio(self.rate, self.session.send_audio, self._level_sender(asyncio.get_running_loop()),
+        self._main = asyncio.current_task()
+        self.audio = Audio(self.rate, self._mic, self._level_sender(asyncio.get_running_loop()),
                            echo_cancellation=self.echo_cancellation)
         tasks = [asyncio.create_task(self.audio.run())]
         if self.jobs is not None:
@@ -221,11 +303,13 @@ class App:
                     self._announced.clear()
                     for ev in self.jobs.pending_notifications():
                         await self._announce(ev)
+                await self._awake.wait()  # paused: no voice session at all until the user wakes the mascot
                 try:
                     await self.session.run()
                 except Exception as e:
                     log.warning("voice connection lost (%s); reconnecting", e)
-                await asyncio.sleep(2)
+                if not self.paused:
+                    await asyncio.sleep(2)
         finally:
             for t in tasks:
                 t.cancel()
@@ -275,12 +359,19 @@ def main() -> None:
     page = f"{app.face.url}?size={a.size:g}&mascot={a.mascot}" + ("&keyboard=1" if a.keyboard else "")
     if a.no_window or webview is None:
         threading.Timer(1.0, webbrowser.open, [page]).start()
-        asyncio.run(app.run())
+        with contextlib.suppress(asyncio.CancelledError):  # QUIT in the menu ends run()
+            asyncio.run(app.run())
         return
 
     # pywebview must own the main thread; the voice loop runs in a second one.
     ready = threading.Event()
-    threading.Thread(target=lambda: asyncio.run(app.run(ready)), daemon=True).start()
+    def voice() -> None:
+        with contextlib.suppress(asyncio.CancelledError):
+            asyncio.run(app.run(ready))
+        for w in list(webview.windows):  # QUIT in the menu: the window goes too, which ends webview.start()
+            w.destroy()
+
+    threading.Thread(target=voice, daemon=True).start()
     ready.wait(10)
     w, h = round(340 * a.size), round(440 * a.size)  # room for your bubble above the agent's
     x, y = bottom_right(webview, w, h)
@@ -304,10 +395,13 @@ def main() -> None:
 
 
 class WindowApi:
-    """Called from the page: the mascot moves its own window while it is dragged (so it can animate)."""
+    """Called from the page: the mascot moves its own window while it is dragged (so it can animate),
+    and says where its visible parts are, so the rest of the window lets clicks through."""
 
     def __init__(self):
         self._window = None
+        self._rects: list[list[float]] = []
+        self._watching = False
 
     def window_position(self) -> list[int]:
         return [self._window.x, self._window.y]
@@ -332,6 +426,34 @@ class WindowApi:
             native.makeFirstResponder_(BrowserView.instances[self._window.uid].webview)
 
         AppHelper.callAfter(focus)
+
+    def set_hit_rects(self, rects: list[list[float]]) -> None:
+        """The page's visible parts, [x, y, w, h] in window points from the top left. On macOS, clicks anywhere
+        else in the transparent window go through to whatever is behind it."""
+        self._rects = rects
+        if sys.platform == "darwin" and not self._watching:
+            self._watching = True
+            threading.Thread(target=self._click_through, daemon=True).start()
+
+    def _click_through(self) -> None:
+        import AppKit
+        from PyObjCTools import AppHelper
+        state = {"ignoring": None}
+
+        def check():  # on the main thread
+            native = self._window.native
+            if native is None or AppKit.NSEvent.pressedMouseButtons():  # never switch in the middle of a drag
+                return
+            f, m = native.frame(), AppKit.NSEvent.mouseLocation()
+            x, y = m.x - f.origin.x, f.origin.y + f.size.height - m.y
+            ignore = not any(rx <= x <= rx + rw and ry <= y <= ry + rh for rx, ry, rw, rh in self._rects)
+            if ignore != state["ignoring"]:
+                native.setIgnoresMouseEvents_(ignore)
+                state["ignoring"] = ignore
+
+        while True:  # the page can't see the mouse once the window ignores it, so poll natively
+            time.sleep(0.05)
+            AppHelper.callAfter(check)
 
 
 if __name__ == "__main__":

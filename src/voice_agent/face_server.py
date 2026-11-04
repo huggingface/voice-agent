@@ -7,6 +7,7 @@ Messages to the page (JSON):
   {"type": "said", "text": "..."}                        append to the bubble
   {"type": "bubble", "text": "...", "links": [{"title", "url"}], "ask": {"job_id", "request_id"}}
                                                          replace the bubble; "ask" adds Allow / Deny buttons
+                                                         (or {"action": "quit", "yes", "no"}: two labelled buttons)
   {"type": "files", "paths": [...]}                      files dropped on the window (native paths)
   {"type": "attached", "paths": [...], "kind": "file"|"shot"}   handed to the agent: swallow + context tray
 Messages from the page:
@@ -14,6 +15,8 @@ Messages from the page:
   {"type": "answer", "job_id", "request_id", "allow"}     the user clicked Allow or Deny
   {"type": "user", "text": "...", "paths": [...]}          the user typed or pasted text, with dropped files
   {"type": "forget", "path": "..."}                       the user removed a file from the context tray
+  {"type": "pause"} / {"type": "resume"}                  from the right-click / Esc menu
+  {"type": "quit", "confirm": bool}                       quit; confirm once the user agreed to stop running jobs
 POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
 """
 
@@ -34,8 +37,10 @@ class FaceServer:
                  on_answer: Callable[[str, str, bool], Awaitable[None]] | None = None,
                  on_user: Callable[[str, list[str]], Awaitable[None]] | None = None,
                  on_forget: Callable[[str], Awaitable[None]] | None = None,
+                 on_control: Callable[[dict], Awaitable[None]] | None = None,
                  upload_dir: Path | None = None):
         self.host, self.port, self.on_answer, self.on_user, self.on_forget = host, port, on_answer, on_user, on_forget
+        self.on_control = on_control
         self.upload_dir = upload_dir
         self.clients: set[web.WebSocketResponse] = set()
         self.last: dict[str, dict] = {}  # latest message per type, replayed to a page that (re)connects
@@ -86,6 +91,8 @@ class FaceServer:
                     await self.on_user(str(msg.get("text", "")), [str(p) for p in msg.get("paths", [])])
                 elif msg.get("type") == "forget" and self.on_forget and msg.get("path"):
                     await self.on_forget(str(msg["path"]))
+                elif msg.get("type") in ("pause", "resume", "quit") and self.on_control:
+                    await self.on_control(msg)
         self.clients.discard(ws)
         return ws
 
