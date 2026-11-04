@@ -278,11 +278,9 @@ class App:
         return {"opened": job_id}
 
     async def _activity(self, job_id: str, after: int | None) -> dict:
-        if not hasattr(self.jobs, "activity"):  # the activity log lands with the jobs backend
-            status = await self.jobs.get_status(job_id)
-            return {**{k: status.get(k) for k in ("agent", "state", "cwd")}, "next": 0,
-                    "lines": [] if after is not None else [{"seq": 0, "kind": "status", "text": "Activity log not available yet."}]}
-        return await self.jobs.activity(job_id, after)
+        if self.jobs is None:
+            raise ValueError("No jobs")
+        return await self.jobs.activity(job_id, after)  # read only: never touches job control or voice events
 
     async def _forward_job_events(self) -> None:
         while True:
