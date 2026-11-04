@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coding Agent Console</title>
+<style>
+  @font-face { font-family: "Silkscreen"; src: url("fonts/Silkscreen-Regular.ttf"); }  /* OFL, see fonts/OFL.txt */
+  :root { --pixel: "Silkscreen", monospace; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #fff; }
+  body { display: flex; flex-direction: column; border: 3px solid #000; font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .bar { display: flex; align-items: center; gap: 10px; background: #000; color: #fff; padding: 6px 10px 5px; font-family: var(--pixel); font-size: 12px;
+         white-space: nowrap; overflow: hidden; }
+  .bar .title { overflow: hidden; text-overflow: ellipsis; }
+  .bar .st { margin-left: auto; background: #fff; color: #000; padding: 1px 6px 0; }
+  .log { flex: 1; overflow: auto; padding: 10px 12px; }
+  .l { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { font-weight: 700; }
+  .you::before { content: "› "; }
+  .message::before { content: "● "; }
+  .tool b { background: #000; color: #fff; padding: 0 4px; font-weight: 400; font-family: var(--pixel); font-size: 11px; margin-right: 6px; }
+  .output { color: #6b7280; padding-left: 18px; }
+  .ask { border: 2px solid #000; padding: 2px 6px; display: inline-block; margin: 2px 0; }
+  .status { color: #6b7280; font-family: var(--pixel); font-size: 11px; }
+  .foot { border-top: 2px solid #000; padding: 4px 10px 3px; font-family: var(--pixel); font-size: 10px; color: #6b7280; display: flex; }
+  .foot span:last-child { margin-left: auto; }
+</style>
+</head>
+<body>
+  <div class="bar"><span id="face"></span><span class="title" id="title">CODING AGENT</span><span class="st" id="st">…</span></div>
+  <div class="log" id="log"></div>
+  <div class="foot"><span>READ ONLY - CLOSE ANY TIME, THE JOB KEEPS RUNNING</span><span id="count"></span></div>
+<script src="characters.js"></script>
+<script>
+  // A read-only view of one job's activity. It polls /activity and appends new lines; it follows the end
+  // unless the user has scrolled up. Permissions are never answered here, only in the mascot's bubble.
+  const job = new URLSearchParams(location.search).get('job')
+  const log = document.getElementById('log'), count = document.getElementById('count')
+  let after = null, lines = 0
+  const NAMES = { claude: 'CLAUDE CODE', codex: 'CODEX', opencode: 'OPENCODE', hermes: 'HERMES' }
+
+  function face(agent) {  // the agent's mascot, small, for the title bar
+    const c = CHARS[agent]; if (!c) return ''
+    const rows = c.map.length, cols = c.map[0].length, s = 1.5, h = 15, w = h * cols / rows * (c.cell[0] / c.cell[1])
+    let r = ''
+    c.map.forEach((row, y) => [...row].forEach((l, x) => { if (l !== '.') r += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c.pal[l]}"/>` }))
+    return `<svg width="${Math.round(w)}" height="${h}" viewBox="0 0 ${cols} ${rows}" preserveAspectRatio="none" shape-rendering="crispEdges">${r}</svg>`
+  }
+  function line(l) {
+    const d = document.createElement('div'); d.className = 'l ' + (l.kind || 'message')
+    if (l.kind === 'tool') { const b = document.createElement('b'); b.textContent = (l.tool || 'TOOL').toUpperCase(); d.append(b, l.text || '') }
+    else if (l.kind === 'ask') d.textContent = `? ${l.text} - answer in the mascot's bubble`
+    else d.textContent = l.text || ''
+    return d
+  }
+  async function poll() {
+    try {
+      const r = await fetch(`/activity?job=${encodeURIComponent(job)}` + (after != null ? `&after=${after}` : ''))
+      const data = await r.json()
+      if (data.error) { count.textContent = 'NO SUCH JOB'; document.getElementById('st').textContent = 'GONE'; return }
+      if (data.agent) { document.getElementById('face').innerHTML = face(data.agent) }
+      document.getElementById('title').textContent = [NAMES[data.agent] || (data.agent || '').toUpperCase(), 'JOB ' + (job || '').toUpperCase(), data.cwd]
+        .filter(Boolean).join(' - ')
+      document.title = `${NAMES[data.agent] || 'Agent'} - ${job}`
+      document.getElementById('st').textContent = (data.state || '').replace(/_/g, ' ').toUpperCase()
+      const follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 8
+      for (const l of data.lines || []) { log.append(line(l)); lines++ }
+      if (data.next != null) after = data.next
+      count.textContent = `${lines} LINES` + (follow ? ' - FOLLOWING' : '')
+      if (follow) log.scrollTop = log.scrollHeight
+    } catch (e) { count.textContent = 'RECONNECTING' }
+    setTimeout(poll, 500)
+  }
+  poll()
+</script>
+</body>
+</html>

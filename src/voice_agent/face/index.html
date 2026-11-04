@@ -49,7 +49,7 @@
   .ctx .x { cursor: pointer; margin-left: 6px; }
   /* right-click or Esc: a Game Boy style menu; paused: eyes shut, greyed out, mic and speaker off */
   .menu { position: absolute; right: 40px; bottom: 96px; background: #fff; border: 3px solid #000; box-shadow: 4px 4px 0 #000;
-          font-family: var(--pixel); font-size: 12px; z-index: 6; min-width: 96px; }
+          font-family: var(--pixel); font-size: 12px; z-index: 6; min-width: 96px; white-space: nowrap; }
   .menu[hidden] { display: none; }
   .menu div { padding: 5px 14px 4px 10px; cursor: pointer; }
   .menu div.on { background: #000; color: #fff; }
@@ -334,14 +334,16 @@
   // --- pause and quit: right-click the mascot or press Esc; arrows and Enter pick, Esc closes -------------
   const menu = document.getElementById('menu'), zz = document.getElementById('zz')
   let menuAt = 0
-  const menuItems = () => [paused ? 'RESUME' : 'PAUSE', 'QUIT']
+  // SHOW TERMINAL only while a coding agent is on screen
+  const menuItems = () => [paused ? 'RESUME' : 'PAUSE', ...(key !== HOME ? ['SHOW TERMINAL'] : []), 'QUIT']
   function drawMenu() { menu.innerHTML = menuItems().map((t, i) => `<div class="${i === menuAt ? 'on' : ''}" data-i="${i}">${t}</div>`).join('') }
   function openMenu() { menuAt = 0; drawMenu(); menu.hidden = false }
   function closeMenu() { menu.hidden = true }
   function pick(i) {
-    closeMenu()
-    if (i === 1) return send({ type: 'quit' })
-    setPaused(!paused)
+    const item = menuItems()[i]; closeMenu()
+    if (item === 'QUIT') send({ type: 'quit' })
+    else if (item === 'SHOW TERMINAL') send({ type: 'console' })
+    else setPaused(!paused)
   }
   function setPaused(on) {
     paused = on; send({ type: on ? 'pause' : 'resume' })
@@ -353,7 +355,8 @@
   addEventListener('pointerdown', e => { if (!menu.hidden && !menu.contains(e.target)) closeMenu() })
   addEventListener('keydown', e => {
     if (menu.hidden || youBub) return
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); menuAt = (menuAt + 1) % 2; drawMenu() }
+    const n = menuItems().length
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); menuAt = (menuAt + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; drawMenu() }
     else if (e.key === 'Enter') { e.preventDefault(); pick(menuAt) }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeMenu() }
   }, true)  // before the "just type" handler, so Esc closes the menu instead of reopening it
