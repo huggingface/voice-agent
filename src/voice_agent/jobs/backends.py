@@ -366,4 +366,193 @@ class OpenCodeBackend:
         self._requests.clear()
 
 
-BACKENDS = {"claude": ClaudeBackend, "codex": CodexBackend, "opencode": OpenCodeBackend}
+class HermesBackend:
+    def __init__(self):
+        self.io = Process()
+        self.session_id = None
+        self._id = 0
+        self._requests = {}
+
+    async def _call(self, method, params):
+        self._id += 1
+        request_id = self._id
+        await self.io.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+        while True:
+            item = await self.io.read()
+            if item.get("id") == request_id and "method" not in item:
+                if "error" in item:
+                    raise RuntimeError(item["error"].get("message", "Hermes request failed"))
+                return item.get("result", {})
+            if "id" in item and "method" in item:
+                await self.io.send({"jsonrpc": "2.0", "id": item["id"], "error": {
+                    "code": -32601, "message": "Request unavailable during initialization"}})
+
+    async def run(self, prompt, cwd, session_id, emit):
+        if not self.io.process:
+            await self.io.start("hermes", "acp", cwd=cwd)
+            await asyncio.wait_for(self._call("initialize", {
+                "protocolVersion": 1,
+                "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
+                                       "terminal": False, "elicitation": {"form": {}}},
+                "clientInfo": {"name": "hf_voice_agent", "version": "0.1.0"},
+            }), 30)
+            method = "session/resume" if session_id else "session/new"
+            params = {"cwd": cwd, "mcpServers": []}
+            if session_id:
+                params["sessionId"] = session_id
+            data = await self._call(method, params)
+            self.session_id = data.get("sessionId") or session_id
+            # Auto-approve session file edits (sensitive paths and dangerous
+            # commands still ask via session/request_permission).
+            await self._call("session/set_mode", {"sessionId": self.session_id, "modeId": "dont_ask"})
+        await emit("job_progress", "Hermes session connected", session_id=self.session_id)
+        self._id += 1
+        prompt_id = self._id
+        await self.io.send({"jsonrpc": "2.0", "id": prompt_id, "method": "session/prompt", "params": {
+            "sessionId": self.session_id, "prompt": [{"type": "text", "text": prompt}]}})
+        final = ""
+        current_msg_id = None
+        while True:
+            item = await self.io.read()
+            if item.get("id") == prompt_id and "method" not in item:
+                self._requests.clear()
+                if "error" in item:
+                    raise RuntimeError(item["error"].get("message", "Hermes request failed"))
+                result = item.get("result") or {}
+                stop = result.get("stopReason", "end_turn")
+                failed = stop in {"refusal", "error"} or final.startswith("Error:")
+                return {"session_id": self.session_id,
+                        "state": "failed" if failed else "completed",
+                        "message": final or f"Hermes turn {stop}"}
+            method, params = item.get("method", ""), item.get("params") or {}
+            if method == "session/update":
+                update = params.get("update") or {}
+                kind = update.get("sessionUpdate")
+                if kind == "agent_message_chunk":
+                    content = update.get("content") or {}
+                    if content.get("type") == "text" and content.get("text"):
+                        msg_id = update.get("messageId")
+                        if msg_id != current_msg_id:
+                            current_msg_id, final = msg_id, ""
+                        final += content["text"]
+                        await emit("job_progress", final)
+                elif kind in {"tool_call", "tool_call_update"}:
+                    if update.get("status") in {None, "pending", "in_progress"} and update.get("title"):
+                        await emit("job_progress", f"Using {update['title']}")
+            elif "id" in item and method:
+                req_id = str(item["id"])
+                if method == "session/request_permission":
+                    tc = params.get("toolCall") or {}
+                    options = params.get("options") or []
+                    is_clarify = str(tc.get("toolCallId", "")).startswith("clarify-")
+                    self._requests[req_id] = {"id": item["id"], "method": method,
+                                              "kind": "question" if is_clarify else "permission",
+                                              "options": options}
+                    if is_clarify:
+                        await emit("job_waiting", tc.get("title") or "Hermes has a question",
+                                   request={"id": req_id, "method": "question", "params": params})
+                    else:
+                        raw = tc.get("rawInput") or {}
+                        args = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else raw
+                        inp = ({"command": args["command"]} if "command" in args
+                               else ({"file_path": args["path"]} if "path" in args else args))
+                        await emit("job_waiting", tc.get("title") or "Hermes needs permission",
+                                   request={"id": req_id, "method": "permission",
+                                            "tool": tc.get("kind") or "tool", "input": inp})
+                elif method == "elicitation/create":
+                    schema = ((params.get("requestedSchema") or {}).get("properties") or {}).get("answer") or {}
+                    self._requests[req_id] = {"id": item["id"], "method": method, "kind": "question",
+                                              "multi": schema.get("type") == "array"}
+                    await emit("job_waiting", params.get("message") or "Hermes has a question",
+                               request={"id": req_id, "method": "question", "params": params})
+                else:
+                    await self.io.send({"jsonrpc": "2.0", "id": item["id"], "error": {
+                        "code": -32601, "message": f"Unsupported method {method}"}})
+
+    async def respond(self, request_id, response):
+        if request_id not in self._requests:
+            raise ValueError("Unknown Hermes request")
+        req = self._requests[request_id]
+        if req["method"] == "elicitation/create":
+            if "action" in response:
+                result = response
+            elif "answers" in response and response["answers"]:
+                first = response["answers"][0]
+                choices = [str(x) for x in first] if isinstance(first, list) else [str(first)]
+                ans = choices if req.get("multi") else (choices[0] if choices else "")
+                result = {"action": "accept", "content": {"answer": ans}}
+            elif "answer" in response:
+                ans = response["answer"]
+                if req.get("multi") and not isinstance(ans, list):
+                    ans = [str(ans)] if ans != "" else []
+                elif not req.get("multi") and isinstance(ans, list):
+                    ans = ans[0] if ans else ""
+                result = {"action": "accept", "content": {"answer": ans}}
+            else:
+                raise ValueError("Hermes question response needs action or answer")
+        elif req.get("kind") == "question":
+            if "outcome" in response:
+                result = response
+            else:
+                options = req.get("options") or []
+                action = response.get("action")
+                if action in {"decline", "cancel"}:
+                    val = "skip"
+                elif "answers" in response and response["answers"]:
+                    first = response["answers"][0]
+                    val = first[0] if isinstance(first, list) and first else first
+                elif "answer" in response:
+                    ans = response["answer"]
+                    val = ans[0] if isinstance(ans, list) and ans else ans
+                elif isinstance(response.get("content"), dict) and "answer" in response["content"]:
+                    ans = response["content"]["answer"]
+                    val = ans[0] if isinstance(ans, list) and ans else ans
+                else:
+                    raise ValueError("Hermes question response needs action or answer")
+                target = "skip" if val in {"", None, "skip", "Skip"} else str(val)
+                option_id = next((o["optionId"] for o in options
+                                  if o.get("optionId") == target or o.get("name") == target
+                                  or str(o.get("name", "")).lower() == target.lower()), None)
+                if option_id is None and target == "skip":
+                    option_id = next((o["optionId"] for o in options
+                                      if str(o.get("kind", "")).startswith("reject")), "skip")
+                if option_id is None:
+                    raise ValueError(f"Unknown Hermes clarify answer: {val}")
+                result = {"outcome": {"outcome": "selected", "optionId": option_id}}
+        else:
+            if "outcome" in response:
+                result = response
+            else:
+                decision = response.get("decision") or response.get("reply")
+                if decision not in {"allow", "accept", "once", "always", "deny", "decline", "reject"}:
+                    raise ValueError("Hermes permission decision must be allow or deny")
+                allow = decision in {"allow", "accept", "once", "always"}
+                prefix, default_id = ("allow", "allow_once") if allow else ("reject", "deny")
+                option_id = next((o["optionId"] for o in req.get("options") or []
+                                  if str(o.get("kind", "")).startswith(prefix)), default_id)
+                result = {"outcome": {"outcome": "selected", "optionId": option_id}}
+        await self.io.send({"jsonrpc": "2.0", "id": req["id"], "result": result})
+        self._requests.pop(request_id, None)
+
+    async def interrupt(self):
+        if self.io.process and self.session_id:
+            for req_id, req in list(self._requests.items()):
+                result = ({"action": "cancel"} if req["method"] == "elicitation/create"
+                          else {"outcome": {"outcome": "cancelled"}})
+                await self.io.send({"jsonrpc": "2.0", "id": req["id"], "result": result})
+                self._requests.pop(req_id, None)
+            await self.io.send({"jsonrpc": "2.0", "method": "session/cancel",
+                                "params": {"sessionId": self.session_id}})
+
+    async def close(self):
+        await self.io.close()
+        self.session_id = None
+        self._requests.clear()
+
+
+BACKENDS = {
+    "claude": ClaudeBackend,
+    "codex": CodexBackend,
+    "opencode": OpenCodeBackend,
+    "hermes": HermesBackend,
+}

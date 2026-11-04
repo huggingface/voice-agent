@@ -1,7 +1,7 @@
 """Serves the face page and pushes state to it over a websocket.
 
 Messages to the page (JSON):
-  {"type": "identity", "who": "hf" | "claude" | "codex" | "opencode"}
+  {"type": "identity", "who": "default" | "claude" | "codex" | "opencode"}   ("default" is the chosen mascot)
   {"type": "voice", "state": "listening" | "speaking" | "idle"}
   {"type": "level", "value": 0..1}                       mouth follows real playback
   {"type": "said", "text": "..."}                        append to the bubble

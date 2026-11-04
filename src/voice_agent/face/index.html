@@ -81,7 +81,9 @@
   const W = 200, H = 140, PAD = 14
   svg.setAttribute('viewBox', `${-PAD} ${-PAD} ${W + 2 * PAD} ${H + 2 * PAD}`)
   svg.setAttribute('width', 190); svg.setAttribute('height', 190 * (H + 2 * PAD) / (W + 2 * PAD))
-  let key = 'hf', pose = {}, mouthLevel = 0
+  // the default mascot: ?mascot=pip etc. (the app's --mascot); identity 'default' morphs back to it
+  const HOME = CHARS[params.get('mascot')] ? params.get('mascot') : 'hug'
+  let key = HOME, pose = {}, mouthLevel = 0
   function cellsOf(k, p = {}) {
     const c = CHARS[k], [cw, ch] = c.cell, rows = c.map.length, cols = c.map[0].length, stretch = p.stretch || 0
     const ox = (W - cols * cw) / 2, oy = H - rows * ch - stretch * (rows - 1) - (p.lift || 0)
@@ -93,7 +95,7 @@
         const X = ox + x * cw + dx
         if (c.arms && c.arms.includes(ltr) && p.armsUp) return body.push({ x: X, y: Y - ch * p.armsUp, w: cw, h, fill: c.pal[ltr] })
         if (c.eyes && ltr === c.eyes) {
-          body.push({ x: X, y: Y, w: cw, h, fill: c.pal['#'] })  // face behind the eye
+          body.push({ x: X, y: Y, w: cw, h, fill: c.pal[c.eyeBg || '#'] })  // face behind the eye
           const ex = X + (p.eyeDX || 0) * cw, up = c.map[y - 1] && c.map[y - 1][x] === ltr, down = c.map[y + 1] && c.map[y + 1][x] === ltr
           if (!p.blink) eyes.push({ x: ex, y: Y, w: cw, h, fill: c.pal[ltr] })
           else if (down && !up) eyes.push({ x: ex, y: Y + h - 2, w: cw, h: 4, fill: c.pal[ltr] })  // one thin bar per eye
@@ -312,7 +314,7 @@
   function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)) }
   const LEVELS = [0.03, 0.12, 0.3]  // playback loudness thresholds for mouth shapes 1..3
   function onMessage(msg) {
-    if (msg.type === 'identity') morph(msg.who)
+    if (msg.type === 'identity') morph(msg.who === 'default' ? HOME : msg.who)
     else if (msg.type === 'voice') {
       voice = msg.state
       if (voice === 'speaking') newTurn = true
