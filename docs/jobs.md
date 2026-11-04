@@ -154,3 +154,29 @@ The OpenCode 1.19.5 control check also created a session and observed native
 HTTP/SSE `message.part.updated` events from a `noReply=true` user message. The
 upstream prompt path returns before the model loop for that flag; no inference
 was requested. Ordinary question replies and completion races are covered offline.
+
+### Read-only activity experiment
+
+`await manager.activity(job_id, after=None)` reads saved public activity without consuming
+`manager.events` or acknowledging voice notifications. It returns `agent`, `state`, `cwd`,
+`lines`, `next`, `more` and `reset`. Pass `next` back as `after`; these are opaque byte cursors,
+not line counts. An initial read starts in the journal's recent 256 KiB; subsequent reads
+advance over complete records, including other jobs' records, while returning only this job.
+A partial final write is retried on the next read. Job IDs are validated before reading.
+
+Each line has `seq`, `kind` (`you`, `message`, `tool`, `output`, `ask`, `status`), `text`,
+`tool`, `id` and `append`. `id` identifies a display row within a turn: append text when
+`append` is true, otherwise replace that row's text. This reconciles native deltas with final
+snapshots without duplicating output. Clear displayed rows on `reset`. `more` means another
+bounded read is available. Ordinary questions and approvals appear as `ask` text; the viewer
+has no reply or permission controls.
+
+New turns retain delivered prompts, public agent text, tool arguments, and public tool results
+in `events.jsonl` as `job_trace` records. These records never enter the voice queue or status
+summary. Native short summaries remain available to voice, but are omitted from the activity
+projection after rich output starts. Older jobs still show their saved progress and results.
+Reasoning/thinking blocks, binary image/audio blocks and internal control frames are excluded.
+Terminal escape controls are stripped; the viewer must still render all text as literal text.
+Each trace record is capped at 16,000 characters with a truncation marker. Capture follows what
+the native interface exposes: upstream output may already be shortened. Closing a viewer or
+stopping reads does not stop the job. This API has no HTTP listener; the local UI host owns access.
