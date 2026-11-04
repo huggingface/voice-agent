@@ -19,6 +19,34 @@ class FakeJobs:
         raise AssertionError("must not start an agent that isn't installed")
 
 
+class SteeringJobs(FakeJobs):
+    async def steer_agent(self, job_id, text):
+        return {"job_id": job_id, "delivery": "steered"}
+
+    async def queue_followup(self, job_id, text):
+        return {"job_id": job_id, "delivery": "queued"}
+
+
+class OldJobs(FakeJobs):  # a manager from before steering: only send_followup
+    async def send_followup(self, job_id, text):
+        return {"job_id": job_id, "delivery": "queued"}
+
+
+def test_steer_and_queue():
+    async def run():
+        for jobs, steered in ((SteeringJobs([]), "steered"), (OldJobs([]), "queued")):
+            app = App("ws://unused", None, jobs=jobs, agents=["claude"])
+            app.current_job = "b"
+            app.face.send = lambda **msg: asyncio.sleep(0)
+            result = await app.tools.call("steer_agent", {"text": "use blue instead"})
+            assert (result["job_id"], result["delivery"]) == ("b", steered)
+            assert ("note" in result) == (steered == "queued")  # never claims a steer it didn't do
+            result = await app.tools.call("queue_followup", {"text": "then add tests", "job_id": "c"})
+            assert result == {"job_id": "c", "delivery": "queued"}
+            assert "send_followup" not in [t["name"] for t in app.tools.schemas()]
+    asyncio.run(run())
+
+
 def test_agents_and_turn_end():
     async def run():
         jobs = FakeJobs([{"job_id": "a", "agent": "claude", "state": "completed"},

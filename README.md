@@ -56,7 +56,7 @@ speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/
 ## Contracts
 
 **Tools** (all return at once): `start_agent(agent, task, cwd?)`, `get_status(job_id?)`,
-`send_followup(text, job_id?)`, `stop_agent(job_id?)`, `display(text, links?)`, `open_artifact(target)`.
+`steer_agent(text, job_id?)`, `queue_followup(text, job_id?)`, `stop_agent(job_id?)`, `display(text, links?)`, `open_artifact(target)`.
 `job_id` defaults to the current job, so the model never has to invent one.
 
 **Jobs** (`voice_agent.jobs.JobManager`): async `start_agent`, `get_status`, `send_followup`, `stop_agent`, and
