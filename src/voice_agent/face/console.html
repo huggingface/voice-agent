@@ -41,8 +41,8 @@
   // unless the user has scrolled up. Permissions are never answered here, only in the mascot's bubble.
   const job = new URLSearchParams(location.search).get('job')
   const log = document.getElementById('log'), count = document.getElementById('count')
-  let after = null, lines = 0
-  const all = []  // the lines as received, for COPY
+  let after = null
+  const all = [], rows = new Map()  // lines as received (for COPY), and their rows by id: streamed text grows in place
   const NAMES = { claude: 'CLAUDE CODE', codex: 'CODEX', opencode: 'OPENCODE', hermes: 'HERMES' }
 
   function face(agent) {  // the agent's mascot, small, for the title bar
@@ -52,12 +52,18 @@
     c.map.forEach((row, y) => [...row].forEach((l, x) => { if (l !== '.') r += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c.pal[l]}"/>` }))
     return `<svg width="${Math.round(w)}" height="${h}" viewBox="0 0 ${cols} ${rows}" preserveAspectRatio="none" shape-rendering="crispEdges">${r}</svg>`
   }
-  function line(l) {
-    const d = document.createElement('div'); d.className = 'l ' + (l.kind || 'message')
+  function render(d, l) {
+    d.className = 'l ' + (l.kind || 'message'); d.textContent = ''
     if (l.kind === 'tool') { const b = document.createElement('b'); b.textContent = (l.tool || 'TOOL').toUpperCase(); d.append(b, l.text || '') }
     else if (l.kind === 'ask') d.textContent = `? ${l.text} - answer in the mascot's bubble`
     else d.textContent = l.text || ''
-    return d
+  }
+  // a line with a known id adds to that row (append: true) or replaces its text; others are new rows
+  function add(l) {
+    const key = l.id ?? l.seq, known = key != null && rows.get(key)
+    if (known) { known.l = { ...known.l, ...l, text: l.append ? (known.l.text || '') + (l.text || '') : l.text }; render(known.d, known.l); return }
+    const d = document.createElement('div'), row = { d, l: { ...l } }; render(d, row.l); log.append(d); all.push(row)
+    if (key != null) rows.set(key, row)
   }
   async function poll() {
     try {
@@ -70,9 +76,10 @@
       document.title = `${NAMES[data.agent] || 'Agent'} - ${job}`
       document.getElementById('st').textContent = (data.state || '').replace(/_/g, ' ').toUpperCase()
       const follow = following()
-      for (const l of data.lines || []) { log.append(line(l)); all.push(l); lines++ }
+      if (data.reset) { log.textContent = ''; all.length = 0; rows.clear() }  // the journal was replaced
+      for (const l of data.lines || []) add(l)
       if (data.next != null) after = data.next
-      count.textContent = `${lines} LINES` + (follow ? ' - FOLLOWING' : '')
+      count.textContent = `${all.length} LINES` + (follow ? ' - FOLLOWING' : '')
       if (follow) log.scrollTop = log.scrollHeight
     } catch (e) { count.textContent = 'RECONNECTING' }
     setTimeout(poll, 500)
@@ -84,7 +91,7 @@
   latest.onclick = () => { log.scrollTop = log.scrollHeight; latest.hidden = true }
   copy.onclick = async () => {
     const PRE = { you: '> ', message: '', tool: '', output: '    ', ask: '? ', status: '' }
-    const text = all.map(l => (PRE[l.kind] ?? '') + (l.kind === 'tool' ? `[${(l.tool || 'tool').toUpperCase()}] ` : '') + (l.text || '')).join('\n')
+    const text = all.map(({ l }) => (PRE[l.kind] ?? '') + (l.kind === 'tool' ? `[${(l.tool || 'tool').toUpperCase()}] ` : '') + (l.text || '')).join('\n')
     try { await navigator.clipboard.writeText(text) } catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove() }
     copy.textContent = 'COPIED'; setTimeout(() => (copy.textContent = 'COPY'), 1200)
   }

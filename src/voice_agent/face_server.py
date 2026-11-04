@@ -20,7 +20,8 @@ Messages from the page:
   {"type": "console"}                                     SHOW TERMINAL in the menu: open the current job's console
 POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
 GET /console?job=<id>     a read-only console for one job; it polls
-GET /activity?job=<id>&after=<seq>  -> {"agent", "state", "cwd", "lines": [{"seq", "kind", "text", "tool"}], "next"}
+GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool"}],
+                                          "next", "reset"?}   lines with a known id append to or replace that row
 """
 
 import json
@@ -107,9 +108,9 @@ class FaceServer:
         """New lines of one job's activity, for the console page (read only)."""
         if self.on_activity is None or not request.query.get("job"):
             raise web.HTTPNotFound()
-        after = request.query.get("after")
+        after = request.query.get("after")  # an opaque cursor from the last reply's "next"
         try:
-            data = await self.on_activity(request.query["job"], int(after) if after else None)
+            data = await self.on_activity(request.query["job"], (int(after) if after.isdigit() else after) if after else None)
         except ValueError as e:  # unknown job
             return web.json_response({"error": str(e), "lines": []}, status=404)
         return web.json_response(data)
