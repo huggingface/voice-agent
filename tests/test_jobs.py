@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from voice_agent.jobs import JobManager
-from voice_agent.jobs.backends import ClaudeBackend, CodexBackend, OpenCodeBackend
+from voice_agent.jobs.backends import ClaudeBackend, CodexBackend, HermesBackend, OpenCodeBackend
 
 
 class FakeAgent:
@@ -118,6 +118,51 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
         await opencode.respond("q1", {"answers": [["blue"]]})
         opencode._request.assert_awaited_with("POST", "/question/q1/reply",
                                             json={"answers": [["blue"]]})
+
+        for session_id in [None, "hermes-session"]:
+            events.clear()
+            hermes = HermesBackend()
+            hermes.io.start = AsyncMock()
+            hermes.io.send = AsyncMock()
+            hermes.io.read = AsyncMock(side_effect=[
+                {"method": "session/update", "params": {"update": {
+                    "sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                    "content": {"type": "text", "text": "Built site"}}}},
+                {"id": "p2", "method": "session/request_permission", "params": {
+                    "toolCall": {"toolCallId": "perm-1", "title": "Run rm", "kind": "execute",
+                                 "rawInput": {"command": "rm -rf build"}},
+                    "options": [{"optionId": "allow_once", "kind": "allow_once"},
+                                {"optionId": "deny", "kind": "reject_once"}]}},
+                {"id": "q3", "method": "elicitation/create", "params": {"message": "Which port?"}},
+                {"id": 1, "result": {"stopReason": "end_turn"}},
+            ])
+            hermes._call = AsyncMock(side_effect=[{}, {"sessionId": "hermes-session"}, {}])
+            result = await hermes.run("build", "/workspace", session_id, emit)
+            self.assertEqual(result["state"], "completed")
+            self.assertEqual(result["message"], "Built site")
+            calls = hermes._call.call_args_list
+            self.assertEqual(calls[1].args[0], "session/resume" if session_id else "session/new")
+            self.assertEqual(calls[2].args, ("session/set_mode", {
+                "sessionId": "hermes-session", "modeId": "dont_ask"}))
+            waiting = [data["request"] for kind, data in events if kind == "job_waiting"]
+            self.assertEqual([(r["id"], r["method"]) for r in waiting],
+                             [("p2", "permission"), ("q3", "question")])
+            self.assertEqual(waiting[0]["input"], {"command": "rm -rf build"})
+
+        hermes = HermesBackend()
+        hermes.io.send = AsyncMock()
+        hermes._requests = {
+            "p2": {"id": 7, "method": "session/request_permission",
+                   "options": [{"optionId": "allow_once", "kind": "allow_once"},
+                               {"optionId": "deny", "kind": "reject_once"}]},
+            "q3": {"id": 8, "method": "elicitation/create"},
+        }
+        await hermes.respond("p2", {"decision": "allow"})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 7, "result": {
+            "outcome": {"outcome": "selected", "optionId": "allow_once"}}})
+        await hermes.respond("q3", {"answers": [["8080"]]})
+        hermes.io.send.assert_any_await({"jsonrpc": "2.0", "id": 8, "result": {
+            "action": "accept", "content": {"answer": "8080"}}})
 
     async def test_background_followup_and_reconnect(self):
         with tempfile.TemporaryDirectory() as root:
