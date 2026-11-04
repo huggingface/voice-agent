@@ -20,7 +20,10 @@ def test_activity_does_not_consume_voice_events(tmp_path):
                 await emit("job_waiting", "Which port?", request={"id": "q1", "method": "question"})
                 ready.set()
                 await done.wait()
-                return {"state": "completed", "message": "Ready"}
+                await emit("job_trace", "Rea", stream="assistant", entry_id="final", append=True)
+                await emit("job_trace", "dy", stream="assistant", entry_id="final", append=True)
+                await emit("job_trace", "Ready", stream="assistant", entry_id="final")
+                return {"state": "completed", "message": getattr(self, "result_message", "Ready")}
 
             async def interrupt(self):
                 done.set()
@@ -55,8 +58,18 @@ def test_activity_does_not_consume_voice_events(tmp_path):
             assert not done.is_set()  # stopping reads has no job-control side effect
             done.set()
             await asyncio.wait_for(jobs._tasks[jid], 2)
-            assert (await jobs.activity(jid, update["next"]))["state"] == "completed"
+            final = await jobs.activity(jid, update["next"])
+            assert final["state"] == "completed"
+            statuses = [line["text"] for line in final["lines"] if line["kind"] == "status"]
+            assert statuses == ["Turn completed"]
             assert len(jobs.pending_notifications()) == 1
+            assert jobs.pending_notifications()[0]["message"] == "Ready"  # spoken summary unchanged
+            # Preserve a distinct result rather than hiding meaningful new information.
+            agent.result_message = "Different outcome"
+            other = await jobs.start_agent("fake", "Another task")
+            await asyncio.wait_for(jobs._tasks[other["job_id"]], 2)
+            other_data = await jobs.activity(other["job_id"])
+            assert "Different outcome" in [line["text"] for line in other_data["lines"] if line["kind"] == "status"]
             for jid_bad, cursor in [("missing", None), (jid, -1)]:
                 try:
                     await jobs.activity(jid_bad, cursor)

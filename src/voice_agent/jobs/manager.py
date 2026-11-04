@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from .backends import BACKENDS
 from .discovery import installed_agents
-from .trace import append_trace, read_trace
+from .trace import append_trace, plain, read_trace
 
 
 @dataclass
@@ -227,10 +227,15 @@ class JobManager:
                     append_trace(self.root, job.job_id, job.run_id, prompt, stream="you", entry_id="prompt")
 
                 tracing = False
+                assistant_id, assistant_text = None, ""
                 async def emit(kind: str, message: str = "", **extra: Any) -> None:
-                    nonlocal tracing
+                    nonlocal tracing, assistant_id, assistant_text
                     if kind == "job_trace":
                         tracing = True
+                        if extra.get("stream") == "assistant":
+                            ident = extra.get("entry_id")
+                            previous = assistant_text if ident == assistant_id and extra.get("append") else ""
+                            assistant_id, assistant_text = ident, (previous + plain(message))[:8000]
                         append_trace(self.root, job.job_id, job.run_id, message, **extra)
                         return  # console output never expands voice status or steals notifications
                     if "session_id" in extra:
@@ -256,7 +261,13 @@ class JobManager:
                 # intermediate turns in the trace, without announcing "done".
                 if job.queued and job.state == "completed":
                     kind = "job_progress"
-                self._event(job, kind, result.get("message", "Agent turn finished"))
+                message = result.get("message", "Agent turn finished")
+                console = {}
+                if assistant_text.strip() and assistant_text.strip() == plain(message)[:8000].strip():
+                    # Keep the spoken/result summary, but do not repeat an
+                    # already captured final reply as a console status paragraph.
+                    console["console_message"] = "Turn failed" if job.state == "failed" else "Turn completed"
+                self._event(job, kind, message, **console)
                 if job.state == "failed":
                     job.queued.clear()
                     self._save()
