@@ -14,6 +14,7 @@ class ControlledAgent:
         self.started = asyncio.Queue()
 
     async def run(self, prompt, cwd, session_id, emit):
+        self.emit = emit
         finish = asyncio.Event()
         self.finish = finish
         self.turns.append((prompt, session_id))
@@ -30,6 +31,8 @@ class ControlledAgent:
 
     async def interrupt(self):
         self.interrupts += 1
+        if getattr(self, "late_prompt", False):
+            await self.emit("job_waiting", "Late permission", request={"id": "late", "method": "permission"})
         self.finish.set()
 
     async def close(self):
@@ -70,8 +73,10 @@ def test_queue_native_steer_and_interrupt_continue(tmp_path):
                     pass
                 else:
                     raise AssertionError("steering answered/bypassed a pending permission")
+                agent.late_prompt = True
                 await jobs.stop_agent(jid)
                 assert (await jobs.get_status(jid))["queued"] == []
+                assert not jobs.pending_notifications()
                 if not native:
                     rows = {l["id"]: l for l in (await jobs.activity(jid))["lines"]}
                     assert rows[receipt["id"]]["delivery"] == "cancelled"

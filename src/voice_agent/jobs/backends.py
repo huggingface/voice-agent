@@ -286,7 +286,7 @@ class ClaudeBackend:
                     answer = await future
                     if answer.get("decision") == "allow":
                         return sdk.PermissionResultAllow(updated_input=inputs)
-                    return sdk.PermissionResultDeny(message="Denied by the user")
+                    return sdk.PermissionResultDeny(message=answer.get("message", "Denied by the user"))
                 finally:
                     self._requests.pop(request_id, None)
 
@@ -367,6 +367,9 @@ class ClaudeBackend:
 
     async def interrupt(self):
         if self.client:
+            for future in list(self._requests.values()):
+                if not future.done():
+                    future.set_result({"decision": "deny", "message": "Turn interrupted"})
             await self.client.interrupt()
 
     async def close(self):

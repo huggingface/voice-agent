@@ -373,6 +373,8 @@ class JobManager:
                     if "session_id" in extra:
                         job.session_id = extra.pop("session_id")
                     if kind == "job_waiting":
+                        if job.state == "stopping":
+                            return  # late prompts cannot turn a stopped turn back into a waiting one
                         job.state = "waiting_for_user"
                         job.request = extra.get("request")
                         if job.request:
