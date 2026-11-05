@@ -47,8 +47,8 @@ class Tools:
     def remove(self, name: str) -> None:
         self._tools.pop(name, None)
 
-    def names(self) -> set[str]:
-        return set(self._tools)
+    def names(self) -> list[str]:
+        return list(self._tools)
 
     def schemas(self) -> list[dict]:
         return [t.schema() for t in self._tools.values()]
@@ -189,7 +189,7 @@ def read_user_tool(folder: Path, reserved: set[str]) -> UserTool:
                 or len(set(required)) != len(required)):
             raise ValueError("Invalid parameter properties or required names")
         return UserTool(name, description.strip(), parameters, folder, _argv(data.get("run"), folder, files), digest)
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Cannot read tool: {str(exc)[:160]}") from None
 
 
@@ -209,7 +209,7 @@ def _approvals(root: Path) -> dict[str, str]:
                                               or not re.fullmatch(r"[a-f0-9]{64}", v) for k, v in values.items()):
             raise ValueError("Invalid approval entries")
         return values
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Cannot read approvals: {str(exc)[:120]}") from None
 
 
@@ -226,6 +226,15 @@ def _save_approvals(root: Path, values: dict) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def approved_digests(root: Path) -> dict[str, str]:
+    """A read-only snapshot for the app's new/changed-tool cards; invalid state approves nothing."""
+    try:
+        return _approvals(Path(root).expanduser().resolve())
+    except (OSError, ValueError) as exc:
+        log.warning("Cannot read tool approvals: %s", exc)
+        return {}
 
 
 def load_user_tools(root: Path, reserved: set[str]) -> list[UserTool]:
@@ -328,7 +337,7 @@ async def run_script(tool: UserTool, args: dict, timeout: float = 20) -> dict:
         return output
     except asyncio.TimeoutError:
         return {"error": f"Tool timed out after {timeout:g} s"}
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:
         return {"error": str(exc)[:500]}
     finally:
         if proc is not None:

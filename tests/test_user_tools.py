@@ -59,9 +59,9 @@ def test_staging_approval_reload_edit_and_revoke(tmp_path):
     tools = Tools()
     tools.add("example", "Example", {}, lambda: {})
     names = tools.names(); names.clear()
-    assert tools.names() == {"example"}
+    assert tools.names() == ["example"]
     tools.remove("example"); tools.remove("missing")
-    assert tools.names() == set()
+    assert tools.names() == []
 
 
 def test_invalid_bundles_and_approvals_fail_closed(tmp_path):
