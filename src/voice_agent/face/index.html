@@ -249,7 +249,6 @@
     raw = append ? raw + text : text
     const body = b.querySelector('.body'), atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4
     body.textContent = raw.replace(/<\/?[a-z][^>]*>/gi, '').trim()  // models sometimes wrap speech in <speak> tags
-    fitAgent(b, atEnd)
     if (!append) {
       const btns = b.querySelector('.btns'); btns.innerHTML = ''
       for (const l of links) {
@@ -269,6 +268,7 @@
         btns.append(btn)
       }
     }
+    fitAgent(b, atEnd)  // links and permission buttons also take space above the mascot
   }
   // keep the bubble's name tab inside the window: cap the text's height and follow the newest line,
   // unless you have scrolled up to read the start
