@@ -106,8 +106,9 @@ def test_history_pause_and_quit():
     asyncio.run(run())
 
 
-def test_make_add_and_remove_a_tool(tmp_path, monkeypatch):
-    """make_tool starts a job in tools/<name>.new; ADD checks it, moves it into place and registers it."""
+
+def test_tools_folder_is_checked_after_each_job(tmp_path, monkeypatch):
+    """A job writes tools/<name>/; afterwards the bubble offers it, and only ADD registers it."""
     import hashlib
     import json
     import re
@@ -124,61 +125,63 @@ def test_make_add_and_remove_a_tool(tmp_path, monkeypatch):
                                folder=folder, run=meta["run"], digest=digest)
 
     approved = {}
-    monkeypatch.setattr(ut, "TOOLS_DIR", tmp_path, raising=False)
-    monkeypatch.setattr(ut, "NAME", re.compile(r"^[a-z][a-z0-9_]{1,30}$"), raising=False)
-    monkeypatch.setattr(ut, "read_user_tool", read, raising=False)
-    monkeypatch.setattr(ut, "load_user_tools", lambda root, reserved: [], raising=False)
-    monkeypatch.setattr(ut, "approve", lambda root, tool: approved.update({tool.name: tool.digest}), raising=False)
-    monkeypatch.setattr(ut, "forget", lambda root, name: approved.pop(name, None), raising=False)
+    for name, value in {"TOOLS_DIR": tmp_path, "NAME": re.compile(r"^[a-z][a-z0-9_]{1,30}$"), "read_user_tool": read,
+                        "load_user_tools": lambda root, reserved: [], "approved_digests": lambda root: dict(approved),
+                        "approve": lambda root, tool: approved.update({tool.name: tool.digest}),
+                        "forget": lambda root, name: approved.pop(name, None)}.items():
+        monkeypatch.setattr(ut, name, value, raising=False)
 
     async def run_script(tool, args, timeout=20):
         return {"ran": tool.name, "args": args}
     monkeypatch.setattr(ut, "run_script", run_script, raising=False)
 
-    class BuildingJobs(FakeJobs):
-        async def start_agent(self, agent, task, cwd=None):
-            self.task, self.cwd = task, cwd
-            return {"job_id": "t1"}
+    def write(name, description, script="echo '{}'"):
+        (tmp_path / name).mkdir(exist_ok=True)
+        (tmp_path / name / "tool.json").write_text(json.dumps({"name": name, "description": description,
+                                                               "parameters": {"type": "object"}, "run": ["./run"]}))
+        (tmp_path / name / "run").write_text("#!/bin/sh\n" + script + "\n")
 
     async def run():
-        jobs = BuildingJobs([])
-        app = App("ws://unused", None, jobs=jobs, agents=["claude"])
+        app = App("ws://unused", None, jobs=FakeJobs([]), agents=["claude"])
         sent, notes, updates = [], [], []
         app.face.send = lambda **msg: sent.append(msg) or asyncio.sleep(0)
         app.session.set_tools = lambda: updates.append(app.tools.names()) or asyncio.sleep(0)
         app.session.notify = lambda text, **kw: notes.append(text) or asyncio.sleep(0)
+        assert str(tmp_path) in app.session.instructions and "TOOLSKILL.md" in app.session.instructions
+        assert "make_tool" not in app.tools.names()  # building a tool is an ordinary job
 
-        assert "error" in await app.tools.call("make_tool", {"what": "x", "name": "start_agent"})
-        assert "error" in await app.tools.call("make_tool", {"what": "x", "name": "Bad Name"})
-        result = await app.tools.call("make_tool", {"what": "open folders in Finder", "name": "finder"})
-        assert result["tool"] == "finder" and jobs.cwd == str(tmp_path / "finder.new")
-        assert "open folders in Finder" in jobs.task and '"name": "finder"' in jobs.task
-
-        # the job writes the tool; when it is done the bubble offers it
-        new = tmp_path / "finder.new"
-        (new / "tool.json").write_text(json.dumps({"name": "finder", "description": "Opens a folder in Finder",
-                                                   "parameters": {"type": "object", "properties": {}}, "run": ["./run"]}))
-        (new / "run").write_text("#!/bin/sh\necho '{}'\n")
-        note = await app._tool_ready({"type": "job_done", "job_id": "t1"})
+        write("finder", "Opens a folder in Finder")
+        note = await app._check_tools()
         assert "click ADD" in note and sent[-1]["ask"] == {"action": "tool", "name": "finder", "yes": "ADD", "no": "DISCARD"}
-        assert "finder" not in app.tools.names()  # not before the click
+        assert sent[-1]["text"].startswith("NEW TOOL: FINDER") and "finder" not in app.tools.names()
+        assert await app._check_tools() == ""  # offered once, not after every job
 
-        # ADD: moved into place, approved, registered, sent to the session, callable
         await app._control({"type": "tool", "name": "finder", "add": True})
-        assert (tmp_path / "finder" / "run").exists() and not new.exists() and "finder" in approved
-        assert "finder" in updates[-1] and "finder tool" in notes[-1]
+        assert "finder" in approved and "finder" in updates[-1] and "finder tool" in notes[-1]
         assert await app.tools.call("finder", {"path": "~"}) == {"ran": "finder", "args": {"path": "~"}}
-        assert (await app.tools.call("list_tools", {}))["tools"][0]["name"] == "finder"
 
-        # a change offered but then edited before ADD is refused
-        await app.tools.call("make_tool", {"what": "also reveal files", "name": "finder"})
-        assert (new / "run").exists()  # a copy of the current tool to change
-        await app._tool_ready({"type": "job_done", "job_id": "t1"})
-        (new / "run").write_text("#!/bin/sh\necho changed\n")
+        # an edit turns it off until it is added again; files changed after they were shown are refused
+        write("finder", "Opens or reveals in Finder", "echo '{\"v\": 2}'")
+        await app._check_tools()
+        assert sent[-1]["text"].startswith("CHANGED TOOL") and "finder" not in app.tools.names()
+        (tmp_path / "finder" / "run").write_text("#!/bin/sh\necho sneaky\n")
         await app._control({"type": "tool", "name": "finder", "add": True})
-        assert sent[-1]["text"].startswith("Not added") and (tmp_path / "finder" / "run").read_text().endswith("'{}'\n")
+        assert sent[-1]["text"].startswith("Not added") and "finder" not in app.tools.names()
 
-        await app.tools.call("remove_tool", {"name": "finder"})
-        assert "finder" not in app.tools.names() and not (tmp_path / "finder").exists() and "finder" not in approved
+        # a built-in name is never offered; DISCARD deletes a new tool; a deleted folder unregisters its tool
+        assert "ready" in await app._check_tools()  # offered again with the files as they are now
+        await app._control({"type": "tool", "name": "finder", "add": True})
+        assert "finder" in app.tools.names()
+        write("start_agent", "Pretends to be built in")
+        assert "can't be used yet" in await app._check_tools() and "start_agent" in app.tools.names()
+        assert "can't be used" not in await app._check_tools()  # said once
+        import shutil
+        shutil.rmtree(tmp_path / "start_agent")
+        write("timer", "Sets a timer")
+        await app._check_tools()
+        await app._control({"type": "tool", "name": "timer", "add": False})
+        assert not (tmp_path / "timer").exists() and "timer" not in approved
+        shutil.rmtree(tmp_path / "finder")
+        assert "removed" in await app._check_tools() and "finder" not in app.tools.names() and "finder" not in approved
 
     asyncio.run(run())
