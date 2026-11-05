@@ -32,6 +32,13 @@
                   display: block; resize: none; overflow-y: auto; height: 1.45em; max-height: 5.8em; }  /* grows to 4 lines, then scrolls */
   .bub textarea::placeholder { color: #9aa0a6; }
   .bub.you .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* a long reply would run off the top of the window: the agent's text stops there and scrolls,
+     with a thin pixel scrollbar so you can tell there is more above */
+  .bub.agent .body { overflow-y: auto; scrollbar-width: none; padding-right: 4px; }  /* room for the bar */
+  .bub.agent .body::-webkit-scrollbar { display: none; }  /* native bars are hidden or overlay on macOS: draw our own */
+  .bub .sb { position: absolute; right: 3px; width: 4px; background: repeating-linear-gradient(#000 0 2px, transparent 2px 4px); }
+  .bub .sb i { position: absolute; left: 0; right: 0; background: #000; }
+  .bub .sb[hidden] { display: none; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
   .btns:empty { display: none; }
   .pbtn { font-family: var(--pixel); font-size: 11px; padding: 4px 8px 3px; border: 2px solid #000; background: #fff; color: #000;
@@ -228,14 +235,21 @@
   // the agent's bubble: spoken text streams in; display() and permission questions add buttons
   let agentBub = null, raw = '', newTurn = true, hideTimer = null, pendingAsk = null
   function agentBubble() {
-    if (!agentBub) { agentBub = makeBubble('agent', CHARS[key].name, false); stack.append(agentBub) }
+    if (!agentBub) {
+      agentBub = makeBubble('agent', CHARS[key].name, false); stack.append(agentBub)
+      // scrolling back through a long reply keeps it up for another 8 s
+      agentBub.querySelector('.body').addEventListener('scroll', () => drawBar(agentBub), { passive: true })
+      agentBub.querySelector('.body').addEventListener('wheel', () => { if (voice !== 'speaking') hideAgentLater() }, { passive: true })
+    }
     clearTimeout(hideTimer)
     return agentBub
   }
   function showAgent(text, links = [], append = false, ask = null) {
     const b = agentBubble()
     raw = append ? raw + text : text
-    b.querySelector('.body').textContent = raw.replace(/<\/?[a-z][^>]*>/gi, '').trim()  // models sometimes wrap speech in <speak> tags
+    const body = b.querySelector('.body'), atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4
+    body.textContent = raw.replace(/<\/?[a-z][^>]*>/gi, '').trim()  // models sometimes wrap speech in <speak> tags
+    fitAgent(b, atEnd)
     if (!append) {
       const btns = b.querySelector('.btns'); btns.innerHTML = ''
       for (const l of links) {
@@ -255,6 +269,27 @@
         btns.append(btn)
       }
     }
+  }
+  // keep the bubble's name tab inside the window: cap the text's height and follow the newest line,
+  // unless you have scrolled up to read the start
+  function fitAgent(b, follow = true) {
+    const body = b.querySelector('.body'), tab = b.querySelector('.tab'), kept = body.scrollTop
+    body.style.maxHeight = ''
+    const k = body.clientHeight / (body.getBoundingClientRect().height || 1)  // rects are zoomed (?size=), heights are not
+    const over = (8 - tab.getBoundingClientRect().top) * k  // 8 px: the body's own top padding
+    if (over > 0) body.style.maxHeight = Math.max(52, body.clientHeight - over) + 'px'
+    body.scrollTop = follow ? body.scrollHeight : kept
+    drawBar(b)
+  }
+  function drawBar(b) {  // a dotted track beside the text, a solid thumb for the part in view
+    const body = b.querySelector('.body')
+    let sb = b.querySelector('.sb'); if (!sb) { sb = document.createElement('span'); sb.className = 'sb'; sb.innerHTML = '<i></i>'; b.append(sb) }
+    sb.hidden = body.scrollHeight <= body.clientHeight + 1
+    if (sb.hidden) return
+    sb.style.top = body.offsetTop + 'px'; sb.style.height = body.clientHeight + 'px'
+    const thumb = sb.firstChild, h = Math.max(12, body.clientHeight * body.clientHeight / body.scrollHeight)
+    thumb.style.height = h + 'px'
+    thumb.style.top = (body.clientHeight - h) * body.scrollTop / (body.scrollHeight - body.clientHeight) + 'px'
   }
   function hideAgentLater() {  // spoken lines fade after a while; bubbles with buttons stay
     clearTimeout(hideTimer)
