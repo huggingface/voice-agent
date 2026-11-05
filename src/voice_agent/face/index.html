@@ -389,6 +389,7 @@
     else if (msg.type === 'bubble') { showAgent(msg.text, msg.links, false, msg.ask); newTurn = true; hideAgentLater() }
     else if (msg.type === 'files') addFiles(msg.paths || [], dropAt)
     else if (msg.type === 'attached') attached(msg.paths || [], msg.kind || 'file')
+    else if (msg.type === 'paused') { if (!paused) setPaused(true) }  // the voice agent paused itself
   }
   function connect() {
     ws = new WebSocket(`ws://${location.host}/ws`)

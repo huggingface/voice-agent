@@ -74,3 +74,33 @@ def test_agents_and_turn_end():
         assert app._main.cancelled()
 
     asyncio.run(run())
+
+
+def test_history_pause_and_quit():
+    async def run():
+        jobs = FakeJobs([{"job_id": "b", "agent": "codex", "state": "running"}])
+        app = App("ws://unused", None, jobs=jobs, agents=["claude"])
+        sent = []
+
+        async def send(**msg):
+            sent.append(msg)
+        app.face.send = send
+        app._on_voice_event("heard", "make me a website")
+        app._on_voice_event("said", "Sure, ")
+        app._on_voice_event("said", "starting now.")
+        app._on_voice_event("idle", None)
+        app._on_voice_event("said", "It's done.")
+        await app._user("use blue", [])
+        got = await app._conversation(None)
+        assert [(e["who"], e["text"]) for e in got["entries"]] == [
+            ("you", "make me a website"), ("agent", "Sure, starting now."), ("agent", "It's done."), ("typed", "use blue")]
+        assert [e["id"] for e in (await app._conversation(got["next"]))["entries"]] == [3]  # the last one comes again
+
+        assert (await app.tools.call("quit_assistant", {}))["asked"]  # codex still runs: ask first
+        assert sent[-1]["ask"]["action"] == "quit"
+        app.session.responding = False
+        await app.tools.call("pause_assistant", {})
+        assert not app.paused
+        await asyncio.sleep(1.3)  # after the spoken reply
+        assert app.paused and {"type": "paused"} in sent
+    asyncio.run(run())

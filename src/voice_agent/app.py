@@ -75,7 +75,8 @@ class App:
         self.agents = installed_agents() if agents is None else agents
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
         self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
-                               on_control=self._control, on_activity=self._activity, upload_dir=self.inbox)
+                               on_control=self._control, on_activity=self._activity,
+                               on_conversation=self._conversation, upload_dir=self.inbox)
         self.open_window = lambda url, title: webbrowser.open(url)  # main() swaps in a pywebview window
         self.paused = False
         self._awake = asyncio.Event()  # set while not paused
@@ -87,6 +88,8 @@ class App:
         self.audio = None
         self.current_job: str | None = None
         self._announced: set[str] = set()  # event ids already queued for speech
+        self.history: list[dict] = []  # this run's conversation, for show_history; kept in memory only
+        self._speaking: dict | None = None  # the agent reply that "said" deltas are still adding to
         self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS + "\n" + agents_note(self.agents),
                                        self._play, self._on_voice_event, rate)
         self._add_display_tools()
@@ -97,9 +100,26 @@ class App:
         if self.audio:
             self.audio.play(pcm)
 
+    def _log(self, who: str, text: str) -> dict | None:
+        """One history entry: "you" (spoken), "typed", "agent" or "event"."""
+        if not text.strip():
+            return None
+        entry = {"id": len(self.history), "t": time.time(), "who": who, "text": text}
+        self.history.append(entry)
+        return entry
+
     def _on_voice_event(self, kind: str, data) -> None:
         if kind == "barge_in" and self.audio:
             self.audio.clear()
+        if kind == "said":
+            if self._speaking is None:
+                self._speaking = self._log("agent", data)
+            else:
+                self._speaking["text"] += data
+        elif kind in ("heard", "listening", "idle"):
+            self._speaking = None  # the next delta starts a new reply
+            if kind == "heard":
+                self._log("you", data or "")
         msg = {"listening": dict(type="voice", state="listening"), "speaking": dict(type="voice", state="speaking"),
                "idle": dict(type="voice", state="idle"), "said": dict(type="said", text=data)}.get(kind)
         if msg:
@@ -139,6 +159,16 @@ class App:
             await self.face.send(type="attached", paths=result["paths"], kind="shot")
             return result
 
+        self.tools.add("show_history", "Open a window with this conversation so far (what the user said or typed,"
+                       " your replies, job news), for when the user wants to read something again.",
+                       {"type": "object", "properties": {}}, lambda: self._open_history())
+        self.tools.add("pause_assistant", "Pause yourself: stop listening until the user clicks the mascot. Say a short"
+                       " goodbye first; the pause starts when you finish speaking.", {"type": "object", "properties": {}},
+                       lambda: self._when_quiet({"type": "pause"}))
+        self.tools.add("quit_assistant", "Quit the app. If jobs are running the user is asked to confirm in the bubble;"
+                       " otherwise it quits when you finish speaking.", {"type": "object", "properties": {}},
+                       self._quit_tool)
+
         self.tools.add("take_screenshot", "Take a screenshot (or let the user pick a region) and return the PNG's path, "
                        "e.g. to show a coding agent what the user sees.", {
             "type": "object", "properties": {"region": {"type": "boolean", "description": "let the user select a region"}}},
@@ -147,6 +177,7 @@ class App:
     async def _user(self, text: str, paths: list[str]) -> None:
         """Text the user typed or pasted, and files they dropped, go to the model as the user's own words."""
         files = file_inputs(paths) if paths else {"paths": [], "rejected": []}
+        self._log("typed", text + "".join(f"\n[file] {p}" for p in files["paths"]))
         parts = [text] if text else []
         if files["paths"]:
             parts.append(("Attached files" if text else "The user dropped these files; they will say what to do with them")
@@ -269,6 +300,8 @@ class App:
             self._awake.set()
         elif msg["type"] == "console" and self.current_job:
             await self._open_console(self.current_job)
+        elif msg["type"] == "history":
+            await self._open_history()
         elif msg["type"] == "quit":
             running = []
             if self.jobs is not None:
@@ -280,6 +313,44 @@ class App:
                                      ask={"action": "quit", "yes": "STOP AND QUIT", "no": "CANCEL"})
             elif self._main:
                 self._main.cancel()  # run() stops the jobs (their sessions are saved) and the face server
+
+    async def _running_jobs(self) -> list[dict]:
+        if self.jobs is None:
+            return []
+        return [j for j in (await self.jobs.get_status()).get("jobs", []) if j.get("state") in ACTIVE]
+
+    async def _quit_tool(self) -> dict:
+        if running := await self._running_jobs():
+            await self._control({"type": "quit"})  # shows STOP AND QUIT / CANCEL in the bubble
+            return {"asked": True, "running_jobs": len(running), "note": "ask the user to confirm in the bubble"}
+        return self._when_quiet({"type": "quit", "confirm": True})
+
+    def _when_quiet(self, msg: dict) -> dict:
+        """Act once the reply to this tool call has been spoken, so a pause or quit doesn't cut it off."""
+        async def later():
+            await asyncio.sleep(1.0)  # the reply to the tool result starts
+            for _ in range(150):  # at most 15 s
+                if not self.session.responding and not (self.audio and self.audio._buf):
+                    break
+                await asyncio.sleep(0.1)
+            if msg["type"] == "pause":
+                await self.face.send(type="paused")  # the page shows it and sends {"type": "pause"} back
+                await self._control(msg)
+            else:
+                await self._control(msg)
+        asyncio.create_task(later())
+        return {"ok": True, "when": "after you finish speaking"}
+
+    # --- history -------------------------------------------------------------
+    async def _open_history(self) -> dict:
+        self.open_window(f"{self.face.url}history", "Conversation")
+        return {"opened": "history", "entries": len(self.history)}
+
+    async def _conversation(self, after: int | None) -> dict:
+        """Entries from ``after`` on; the last one is sent again, since a reply can still be growing."""
+        start = max(0, (after or 0) - 1)
+        return {"entries": self.history[start:], "next": len(self.history),
+                "paused": self.paused}
 
     # --- the read-only console ----------------------------------------------
     async def _open_console(self, job_id: str | None) -> dict:
@@ -297,6 +368,10 @@ class App:
     async def _forward_job_events(self) -> None:
         while True:
             ev = await self.jobs.events.get()
+            label = {"job_started": "STARTED", "job_waiting": "NEEDS YOUR INPUT", "job_done": "FINISHED",
+                     "job_failed": "FAILED"}.get(ev.get("type"))
+            if label:
+                self._log("event", f"JOB {ev.get('job_id', '')} - {ev.get('agent', '')} - {label}".upper())
             if ev.get("type") == "job_started":
                 await self.face.send(type="identity", who=ev.get("agent", "default"))
             if ev.get("type") == "job_waiting":
