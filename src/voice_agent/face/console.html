@@ -39,17 +39,23 @@
   .message .u { text-decoration: underline; }
   .status { color: #6b7280; font-family: var(--pixel); font-size: 11px; }
   .foot { border-top: 2px solid #000; padding: 4px 10px 3px; font-family: var(--pixel); font-size: 10px; color: #6b7280; display: flex; }
-  .foot .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+  .foot > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }  /* the buttons keep their line */
+  .foot .right { margin-left: auto; display: flex; gap: 8px; align-items: center; white-space: nowrap; padding-left: 8px; }
   .foot button { font: inherit; color: #000; background: #fff; border: 2px solid #000; box-shadow: 2px 2px 0 #000; padding: 1px 5px 0; cursor: pointer; }
   .foot button:active { transform: translate(2px, 2px); box-shadow: none; }
   .foot button[hidden] { display: none; }
+  /* after COPY RESUME COMMAND: what was copied, and what it opens */
+  .hint { background: #f6f7f9; border-bottom: 2px solid #000; padding: 5px 10px; font-family: var(--pixel); font-size: 10px; color: #374151; }
+  .hint[hidden] { display: none; }
+  .hint code { font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: #000; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
   <div class="bar"><span id="face"></span><span class="title" id="title">CODING AGENT</span><span class="st" id="st">…</span></div>
+  <div class="hint" id="hint" hidden>COPIED - PASTE IN A TERMINAL. IT OPENS THE SAVED SESSION, NOT THIS RUNNING JOB; BEST AFTER THE TURN ENDS.<br><code id="cmd"></code></div>
   <div class="log" id="log"></div>
   <div class="foot"><span>READ ONLY - CLOSE ANY TIME, THE JOB KEEPS RUNNING</span>
-    <span class="right"><span id="count"></span><button id="latest" hidden>↓ LATEST</button><button id="copy">COPY</button></span></div>
+    <span class="right"><span id="count"></span><button id="latest" hidden>↓ LATEST</button><button id="resume" hidden>COPY RESUME COMMAND</button><button id="copy">COPY</button></span></div>
 <script src="characters.js"></script>
 <script>
   // A read-only view of one job's activity. It polls /activity and appends new lines; it follows the end
@@ -156,6 +162,7 @@
         .filter(Boolean).join(' - ')
       document.title = `${NAMES[data.agent] || 'Agent'} - ${job}`
       document.getElementById('st').textContent = (data.state || '').replace(/_/g, ' ').toUpperCase()
+      resumeCommand = data.resume_command || null; resume.hidden = !resumeCommand  // Claude and Codex, once the session id is known
       const follow = following()
       if (data.reset) { log.textContent = ''; all.length = 0; rows.clear() }  // the journal was replaced
       for (const l of data.lines || []) add(l)
@@ -170,10 +177,22 @@
   const following = () => log.scrollTop + log.clientHeight >= log.scrollHeight - 8
   log.addEventListener('scroll', () => { latest.hidden = following() })
   latest.onclick = () => { log.scrollTop = log.scrollHeight; latest.hidden = true }
+  // the resume command opens the CLI's saved session in a terminal of your own
+  const resume = document.getElementById('resume'), hint = document.getElementById('hint')
+  let resumeCommand = null, hintTimer = null
+  resume.onclick = async () => {
+    if (!resumeCommand) return
+    await copyText(resumeCommand)
+    document.getElementById('cmd').textContent = resumeCommand; hint.hidden = false
+    clearTimeout(hintTimer); hintTimer = setTimeout(() => (hint.hidden = true), 6000)
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text) } catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove() }
+  }
   copy.onclick = async () => {
     const PRE = { you: '> ', message: '', tool: '', output: '    ', ask: '? ', status: '' }
     const text = all.map(({ l }) => (PRE[l.kind] ?? '') + (l.kind === 'tool' ? `[${(l.tool || 'tool').toUpperCase()}] ` : '') + (l.text || '')).join('\n')
-    try { await navigator.clipboard.writeText(text) } catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove() }
+    await copyText(text)
     copy.textContent = 'COPIED'; setTimeout(() => (copy.textContent = 'COPY'), 1200)
   }
   poll()
