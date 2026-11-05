@@ -215,3 +215,17 @@ SDK supplies them, so it does not make an otherwise buffered shell tool stream i
 Protocol references: [Codex steering](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn),
 [Claude streaming output](https://code.claude.com/docs/en/agent-sdk/streaming-output),
 [Claude streaming input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode).
+
+### Native session IDs
+
+`get_status(job_id)` (and each job in `get_status().jobs`) exposes the native `session_id`,
+which is different from voice-agent's short `job_id`. The activity response now also includes
+`job_id`, `session_id` and `resume_command`, so the console can show/copy them even after a restart.
+The ID and command are `null` until the backend reports its native session.
+
+For Claude and Codex, `resume_command` changes to the job's working folder and runs
+`claude --resume <session_id>` or `codex resume <session_id>`. All shell arguments are quoted.
+The app only returns the command; it never executes it. Other backends still expose their native
+ID, but have no generated resume command here. These commands resume a stored conversation;
+they do not attach a native terminal to the app's already running headless process. Let its current
+turn finish before continuing the same conversation in a second client.

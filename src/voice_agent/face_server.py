@@ -10,6 +10,7 @@ Messages to the page (JSON):
                                                          (or {"action": "quit", "yes", "no"}: two labelled buttons)
   {"type": "files", "paths": [...]}                      files dropped on the window (native paths)
   {"type": "attached", "paths": [...], "kind": "file"|"shot"}   handed to the agent: swallow + context tray
+  {"type": "paused"}                                     the voice agent paused itself: show it (the page answers "pause")
 Messages from the page:
   {"type": "open", "url": "..."}                          a link in the bubble was clicked
   {"type": "answer", "job_id", "request_id", "allow"}     the user clicked Allow or Deny
@@ -18,10 +19,14 @@ Messages from the page:
   {"type": "pause"} / {"type": "resume"}                  from the right-click / Esc menu
   {"type": "quit", "confirm": bool}                       quit; confirm once the user agreed to stop running jobs
   {"type": "console"}                                     SHOW TERMINAL in the menu: open the current job's console
+  {"type": "history"}                                     SHOW HISTORY in the menu: open the conversation window
 POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
 GET /console?job=<id>     a read-only console for one job; it polls
 GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool", "delivery"?}],
                                           "next", "reset"?}   lines with a known id append to or replace that row
+GET /history              the conversation window; it polls
+GET /conversation?after=<next>  -> {"entries": [{"id", "t", "who": "you"|"typed"|"agent"|"event", "text"}], "next", "paused"}
+                                   the last entry comes again (a reply may still be growing); replace rows by id
 """
 
 import json
@@ -43,10 +48,12 @@ class FaceServer:
                  on_forget: Callable[[str], Awaitable[None]] | None = None,
                  on_control: Callable[[dict], Awaitable[None]] | None = None,
                  on_activity: Callable[[str, int | None], Awaitable[dict]] | None = None,
+                 on_conversation: Callable[[int | None], Awaitable[dict]] | None = None,
                  upload_dir: Path | None = None):
         self.host, self.port, self.on_answer, self.on_user, self.on_forget = host, port, on_answer, on_user, on_forget
         self.on_control = on_control
         self.on_activity = on_activity
+        self.on_conversation = on_conversation
         self.upload_dir = upload_dir
         self.clients: set[web.WebSocketResponse] = set()
         self.last: dict[str, dict] = {}  # latest message per type, replayed to a page that (re)connects
@@ -56,6 +63,8 @@ class FaceServer:
         self.app.router.add_post("/upload", self._upload)
         self.app.router.add_get("/console", lambda r: web.FileResponse(STATIC / "console.html"))
         self.app.router.add_get("/activity", self._activity)
+        self.app.router.add_get("/history", lambda r: web.FileResponse(STATIC / "history.html"))
+        self.app.router.add_get("/conversation", self._conversation)
         self.app.router.add_static("/", STATIC)
         self._runner: web.AppRunner | None = None
 
@@ -99,7 +108,7 @@ class FaceServer:
                     await self.on_user(str(msg.get("text", "")), [str(p) for p in msg.get("paths", [])])
                 elif msg.get("type") == "forget" and self.on_forget and msg.get("path"):
                     await self.on_forget(str(msg["path"]))
-                elif msg.get("type") in ("pause", "resume", "quit", "console") and self.on_control:
+                elif msg.get("type") in ("pause", "resume", "quit", "console", "history") and self.on_control:
                     await self.on_control(msg)
         self.clients.discard(ws)
         return ws
@@ -114,6 +123,12 @@ class FaceServer:
         except ValueError as e:  # unknown job
             return web.json_response({"error": str(e), "lines": []}, status=404)
         return web.json_response(data)
+
+    async def _conversation(self, request: web.Request) -> web.Response:
+        if self.on_conversation is None:
+            raise web.HTTPNotFound()
+        after = request.query.get("after", "")
+        return web.json_response(await self.on_conversation(int(after) if after.isdigit() else None))
 
     async def _upload(self, request: web.Request) -> web.Response:
         """Keep a copy of a file dropped in a plain browser (which hides real paths) and return its path."""

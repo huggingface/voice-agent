@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import time
 import uuid
 from collections import defaultdict, deque
@@ -141,8 +142,23 @@ class JobManager:
 
     async def get_status(self, job_id: str | None = None) -> dict:
         if job_id is None:
-            return {"jobs": [asdict(job) for job in self._jobs.values()]}
-        return {**asdict(self._job(job_id)), "recent_activity": list(self._recent[job_id])}
+            return {"jobs": [{**asdict(job), "resume_command": self._resume_command(job)}
+                             for job in self._jobs.values()]}
+        job = self._job(job_id)
+        return {**asdict(job), "resume_command": self._resume_command(job),
+                "recent_activity": list(self._recent[job_id])}
+
+    @staticmethod
+    def _resume_command(job: Job) -> str | None:
+        if not job.session_id:
+            return None
+        if job.agent == "claude":
+            args = ["claude", "--resume", job.session_id]
+        elif job.agent == "codex":
+            args = ["codex", "resume", job.session_id]
+        else:
+            return None
+        return f"cd -- {shlex.quote(job.cwd)} && {shlex.join(args)}"
 
     async def activity(self, job_id: str, after: int | None = None) -> dict:
         """Read-only public activity; ``after`` is the previous response's byte cursor."""
@@ -150,7 +166,8 @@ class JobManager:
         if after is not None and (not isinstance(after, int) or after < 0):
             raise ValueError("The activity cursor must be a nonnegative integer")
         data = await asyncio.to_thread(read_trace, self.root, job_id, after)
-        return {"agent": job.agent, "state": job.state, "cwd": job.cwd, **data}
+        return {"job_id": job.job_id, "agent": job.agent, "state": job.state, "cwd": job.cwd,
+                "session_id": job.session_id, "resume_command": self._resume_command(job), **data}
 
     def _input(self, job: Job, text: str, input_id: str, delivery: str) -> None:
         # Submission and later delivery update one row, even across turns.

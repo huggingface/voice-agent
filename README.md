@@ -26,8 +26,10 @@ Questions and requests that still need your input appear in the bubble. Keep the
 
 Drop files on the mascot to hand them over (then just say what to do with them). Type or paste anywhere on
 the mascot to write instead of speaking; Enter sends, Shift+Enter adds a line, Esc closes.
-Right-click the mascot (or press Esc) for Pause and Quit: paused, the mic and the voice session are off while
-coding jobs keep working; click the mascot to wake it. Quit asks first if a job is still running.
+Right-click the mascot (or press Esc) for Pause, Show History and Quit: paused, the mic and the voice session are off
+while coding jobs keep working; click the mascot to wake it. Quit asks first if a job is still running. You can also
+just ask: *"pause"*, *"quit"* or *"show me the history"* (the agent finishes speaking first). Show History opens
+everything said this session, in the bubble style, for when a reply went by too fast.
 
 Options: `--mascot pip` picks the mascot (`hug`, the default, `mumble`, `pip` or `hoot`);
 `--size 1.5` (or `0.7`) scales it; `--keyboard` adds a small key to click for typing;
@@ -56,7 +58,8 @@ speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/
 ## Contracts
 
 **Tools** (all return at once): `start_agent(agent, task, cwd?)`, `get_status(job_id?)`,
-`steer_agent(text, job_id?)`, `queue_followup(text, job_id?)`, `stop_agent(job_id?)`, `display(text, links?)`, `open_artifact(target)`.
+`steer_agent(text, job_id?)`, `queue_followup(text, job_id?)`, `stop_agent(job_id?)`, `display(text, links?)`, `open_artifact(target)`,
+`show_terminal(job_id?)`, `show_history()`, `pause_assistant()`, `quit_assistant()`.
 `job_id` defaults to the current job, so the model never has to invent one.
 
 **Jobs** (`voice_agent.jobs.JobManager`): async `start_agent`, `get_status`, `send_followup`, `stop_agent`, and
