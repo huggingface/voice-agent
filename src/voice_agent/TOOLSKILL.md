@@ -56,6 +56,10 @@ The folder name is the tool's name: lowercase letters, digits and `_`, starting 
   would need a new dependency, ask the user first.
 - Never print secrets. Don't hard-code tokens; read them from the environment if the user asks for that.
 - Expand `~` in paths yourself.
+- Keep everything the tool needs in its folder (no symlinks), and keep anything it writes **outside** it,
+  e.g. in `~/.local/share/voice-agent/tool-data/<name>/`. The folder is checked on every call; a changed
+  file turns the tool off until the user adds it again.
+- Call other files by a relative path from `run`, e.g. `"run": ["python3", "run.py"]`.
 - On macOS, the first time a tool controls another app (Finder, Music, ...) the system asks for permission.
   That is expected; mention it in your final message.
 
