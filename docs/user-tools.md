@@ -41,7 +41,7 @@ the brief for the coding agent). The job works in `<name>/` directly.
    `approve(root, tool)`, registers it and sends the new tool list to the voice session (`set_tools()`).
    DISCARD deletes a new tool's folder and leaves a changed one switched off.
 3. At startup `load_user_tools(root, reserved)` registers only approved, unchanged tools. At every call
-   `run_script(tool, args)` rereads the bundle and the approval record in a worker thread. A changed,
+   `run_script(tool, args)` copies and rechecks the bundle and the approval record in a worker thread, and runs the copy. A changed,
    replaced, revoked or still-staged bundle returns an error and does not run.
 
 `read_user_tool` also accepts a matching `<name>.new/` staging folder, for callers that build beside the
@@ -49,10 +49,11 @@ installed copy; `load_user_tools` never loads those.
 
 The digest covers every regular file's relative path, bytes and executable bits. It does not include
 the containing folder's absolute path, so installation by rename preserves approval. Symlinks and
-special files are rejected. Scripts should keep mutable state and generated artifacts **outside**
-their own bundle. Python bytecode writes are disabled by the runner; other bundled-file writes
-invalidate approval on the next call. The bundle is checked before invocation; this is a version
-approval mechanism, not protection against another local process actively changing running code.
+special files are rejected. Scripts must keep mutable state and generated artifacts **outside**
+their own bundle. Each invocation executes a private temporary copy of the approved bytes, so editing
+the installed tool during a call cannot change that call’s bundled imports. The copy is removed after
+execution; writes inside it do not persist. Python bytecode writes are disabled. Approval pins bundled
+code, not arbitrary external dependencies or the files it reads/writes as part of its task.
 
 `forget(root, name)` revokes approval; the app may then remove the folder. A previously loaded handler
 also stops working after revocation. Missing, edited, invalid or unapproved tools are logged and skipped

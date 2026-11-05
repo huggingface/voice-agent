@@ -47,8 +47,8 @@ class Tools:
     def remove(self, name: str) -> None:
         self._tools.pop(name, None)
 
-    def names(self) -> set[str]:
-        return set(self._tools)
+    def names(self) -> list[str]:
+        return list(self._tools)
 
     def schemas(self) -> list[dict]:
         return [t.schema() for t in self._tools.values()]
@@ -88,7 +88,7 @@ def _invalid_constant(value):
     raise ValueError(f"Invalid JSON number: {value}")
 
 
-def _bundle(folder: Path) -> tuple[str, bytes, set[str]]:
+def _bundle(folder: Path, destination: Path | None = None) -> tuple[str, bytes, set[str]]:
     """Hash relative names, executable bits and bytes; renaming .new preserves it."""
     digest, total, files, manifest = hashlib.sha256(), 0, set(), None
     paths = []
@@ -120,6 +120,11 @@ def _bundle(folder: Path) -> tuple[str, bytes, set[str]]:
         digest.update(len(name).to_bytes(4, "big") + name)
         digest.update(bytes([info.st_mode & 0o111]))
         digest.update(len(data).to_bytes(8, "big") + data)
+        if destination is not None:
+            target = destination / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(0o600 | (info.st_mode & 0o111))
         if rel == "tool.json":
             if len(data) > 65536:
                 raise ValueError("tool.json is too large")
@@ -189,7 +194,7 @@ def read_user_tool(folder: Path, reserved: set[str]) -> UserTool:
                 or len(set(required)) != len(required)):
             raise ValueError("Invalid parameter properties or required names")
         return UserTool(name, description.strip(), parameters, folder, _argv(data.get("run"), folder, files), digest)
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Cannot read tool: {str(exc)[:160]}") from None
 
 
@@ -209,17 +214,8 @@ def _approvals(root: Path) -> dict[str, str]:
                                               or not re.fullmatch(r"[a-f0-9]{64}", v) for k, v in values.items()):
             raise ValueError("Invalid approval entries")
         return values
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"Cannot read approvals: {str(exc)[:120]}") from None
-
-
-def approved_digests(root: Path) -> dict[str, str]:
-    """Tool name -> the digest the user added; empty (and logged) if approved.json can't be read."""
-    try:
-        return dict(_approvals(root))
-    except ValueError:
-        log.warning("ignoring unreadable approvals in %s", root, exc_info=True)
-        return {}
 
 
 def _save_approvals(root: Path, values: dict) -> None:
@@ -235,6 +231,15 @@ def _save_approvals(root: Path, values: dict) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def approved_digests(root: Path) -> dict[str, str]:
+    """A read-only snapshot for the app's new/changed-tool cards; invalid state approves nothing."""
+    try:
+        return _approvals(Path(root).expanduser().resolve())
+    except (OSError, ValueError) as exc:
+        log.warning("Cannot read tool approvals: %s", exc)
+        return {}
 
 
 def load_user_tools(root: Path, reserved: set[str]) -> list[UserTool]:
@@ -279,18 +284,24 @@ def forget(root: Path, name: str) -> None:
         _save_approvals(root, values)
 
 
-def _runnable(tool: UserTool) -> UserTool:
-    current = read_user_tool(tool.folder, set())
-    if current.folder.name != current.name or current.name != tool.name or current.digest != tool.digest:
+def _runnable(tool: UserTool, destination: Path) -> UserTool:
+    folder = Path(tool.folder)
+    if not NAME.fullmatch(tool.name) or folder.name != tool.name or folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Tool is not installed")
+    destination = destination / tool.name
+    destination.mkdir()
+    _bundle(folder, destination)  # copy the same bounded bytes that were hashed, never follow symlinks
+    current = read_user_tool(destination, set())
+    if current.name != tool.name or current.digest != tool.digest:
         raise ValueError("Tool files changed or are not installed; ADD is needed")
-    if _approvals(current.folder.parent).get(current.name) != current.digest:
+    if _approvals(folder.parent).get(current.name) != current.digest:
         raise ValueError("Tool is not approved; ADD is needed")
     return current
 
 
 async def run_script(tool: UserTool, args: dict, timeout: float = 20) -> dict:
     """Execute approved argv asynchronously; bound both pipes and kill our process group on abort."""
-    proc, tasks = None, []
+    proc, tasks, temporary = None, [], None
     try:
         if not isinstance(args, dict):
             raise ValueError("Tool arguments must be a JSON object")
@@ -299,7 +310,15 @@ async def run_script(tool: UserTool, args: dict, timeout: float = 20) -> dict:
         payload = (json.dumps(args, ensure_ascii=False, allow_nan=False) + "\n").encode()
         if len(payload) > 65536:
             raise ValueError("Tool arguments exceed 64 KiB")
-        current = await asyncio.to_thread(_runnable, tool)
+        temporary = tempfile.TemporaryDirectory(prefix="voice-tool-")
+        prepare = asyncio.create_task(asyncio.to_thread(_runnable, tool, Path(temporary.name)))
+        try:
+            current = await asyncio.shield(prepare)
+        except asyncio.CancelledError:
+            # A worker thread cannot be cancelled. Finish its writes before
+            # deleting the private copy, so cancellation cannot leave files behind.
+            await asyncio.gather(prepare, return_exceptions=True)
+            raise
         options = {"start_new_session": True} if os.name == "posix" else {}
         proc = await asyncio.create_subprocess_exec(*current.run, cwd=current.folder,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -337,7 +356,7 @@ async def run_script(tool: UserTool, args: dict, timeout: float = 20) -> dict:
         return output
     except asyncio.TimeoutError:
         return {"error": f"Tool timed out after {timeout:g} s"}
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:
         return {"error": str(exc)[:500]}
     finally:
         if proc is not None:
@@ -367,3 +386,5 @@ async def run_script(tool: UserTool, args: dict, timeout: float = 20) -> dict:
                 # Process has no public close-pipes API; stop our transports.
                 proc._transport.close()
                 await proc.wait()
+        if temporary is not None:
+            temporary.cleanup()
