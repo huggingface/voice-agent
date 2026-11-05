@@ -79,6 +79,7 @@ class App:
                                on_conversation=self._conversation, upload_dir=self.inbox)
         self.open_window = lambda url, title: webbrowser.open(url)  # main() swaps in a pywebview window
         self.paused = False
+        self.mascot = "hug"  # main() sets --mascot; the history window names the agent after it
         self._awake = asyncio.Event()  # set while not paused
         self._awake.set()
         self._main: asyncio.Task | None = None
@@ -343,7 +344,7 @@ class App:
 
     # --- history -------------------------------------------------------------
     async def _open_history(self) -> dict:
-        self.open_window(f"{self.face.url}history", "Conversation")
+        self.open_window(f"{self.face.url}history?mascot={self.mascot}", "Conversation")
         return {"opened": "history", "entries": len(self.history)}
 
     async def _conversation(self, after: int | None) -> dict:
@@ -456,6 +457,7 @@ def main() -> None:
         p.error("--size must be between 0.3 and 4")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     app = App(a.url, hf_token(), a.rate, a.port, echo_cancellation=not a.no_echo_cancellation)
+    app.mascot = a.mascot
 
     try:
         import webview

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conversation</title>
+<style>
+  @font-face { font-family: "Silkscreen"; src: url("fonts/Silkscreen-Regular.ttf"); }  /* OFL, see fonts/OFL.txt */
+  :root { --pixel: "Silkscreen", monospace; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #fff; }
+  body { display: flex; flex-direction: column; border: 3px solid #000; font-family: var(--pixel); }
+  .bar { display: flex; align-items: center; gap: 10px; background: #000; color: #fff; padding: 6px 10px 5px; font-size: 12px; white-space: nowrap; }
+  .bar .st { margin-left: auto; background: #fff; color: #000; padding: 1px 6px 0; }
+  .log { flex: 1; overflow: auto; padding: 30px 16px 18px; display: flex; flex-direction: column; gap: 40px; }
+  /* the same name-tab bubbles as on the mascot: the agent on the left, you on the right */
+  .bub { position: relative; max-width: min(78%, 460px); background: #fff; border: 3px solid #000; box-shadow: 5px 5px 0 #000;
+         padding: 11px 12px; font-size: 12px; line-height: 1.45; color: #000; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .bub .tab { position: absolute; left: -3px; top: -21px; background: #000; color: #fff; padding: 3px 8px 2px; font-size: 11px; line-height: 1.3; white-space: nowrap; }
+  .bub .tab i { font-style: normal; opacity: .65; margin-left: 6px; }
+  .bub .tail { position: absolute; bottom: -28px; left: 18px; z-index: 2; line-height: 0; }
+  .bub.agent { align-self: flex-start; }
+  .bub.you { align-self: flex-end; }
+  .bub.you .tail { left: auto; right: 18px; }
+  /* job news between the bubbles, like the tags in the console */
+  .event { align-self: center; font-size: 10px; background: #000; color: #fff; padding: 2px 6px 1px; margin-top: -16px; }
+  .event i { font-style: normal; opacity: .65; margin-right: 6px; }
+  .empty { align-self: center; font-size: 11px; color: #6b7280; margin-top: 20px; }
+  .foot { border-top: 2px solid #000; padding: 4px 10px 3px; font-size: 10px; color: #6b7280; display: flex; }
+  .foot .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+  .foot button { font: inherit; color: #000; background: #fff; border: 2px solid #000; box-shadow: 2px 2px 0 #000; padding: 1px 5px 0; cursor: pointer; }
+  .foot button:active { transform: translate(2px, 2px); box-shadow: none; }
+  .foot button[hidden] { display: none; }
+</style>
+</head>
+<body>
+  <div class="bar"><span>CONVERSATION - THIS SESSION</span><span class="st" id="st">…</span></div>
+  <div class="log" id="log"><div class="empty" id="empty">NOTHING SAID YET</div></div>
+  <div class="foot"><span>NEWEST AT THE BOTTOM</span>
+    <span class="right"><span id="count"></span><button id="latest" hidden>↓ LATEST</button><button id="copy">COPY</button></span></div>
+<script src="characters.js"></script>
+<script>
+  // Everything said this session, as the mascot's bubbles. It polls /conversation; the last entry is
+  // sent again each time (a reply can still be growing), so rows are replaced by id. It follows the end
+  // unless the user has scrolled up.
+  const params = new URLSearchParams(location.search)
+  const AGENT = (CHARS[params.get('mascot')] || CHARS.hug).name.toUpperCase()
+  const log = document.getElementById('log'), count = document.getElementById('count')
+  const rows = new Map(), all = []  // rows by id, and entries in order (for COPY)
+  let after = 0
+
+  // the mascot's stepped tail (see index.html); mirror points it the other way
+  function tailSvg(mirror) {
+    let shape = ['kwwwwk', 'kwwwwk', '.kwwwk', '..kwwk', '...kwk', '....kk']
+    if (mirror) shape = shape.map(r => [...r].reverse().join(''))
+    const grid = shape.map(r => [...r + '.']); grid.push([...'.......'])
+    shape.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.' && y > 0 && grid[y + 1][x + 1] === '.') grid[y + 1][x + 1] = 's' }))
+    let r = ''; grid.forEach((row, y) => row.forEach((c, x) => { if (c !== '.') r += `<rect x="${x * 4}" y="${y * 4}" width="4" height="4" fill="${c === 'w' ? '#fff' : '#000'}"/>` }))
+    return `<span class="tail"><svg width="28" height="28" viewBox="0 0 28 28" shape-rendering="crispEdges">${r}</svg></span>`
+  }
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+  const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const WHO = { you: 'YOU', typed: 'YOU - TYPED', agent: AGENT }
+
+  function render(d, e) {
+    const time = `<i>${clock(e.t)}</i>`
+    if (e.who === 'event') { d.className = 'event'; d.innerHTML = time + esc(e.text); return }
+    const mine = e.who !== 'agent'
+    d.className = 'bub ' + (mine ? 'you' : 'agent')
+    d.innerHTML = `<span class="tab">${WHO[e.who] || esc(e.who).toUpperCase()}${time}</span>${esc(e.text.trim())}${tailSvg(!mine)}`
+  }
+  function add(e) {
+    const known = rows.get(e.id)
+    if (known) { known.e = e; render(known.d, e); return }
+    const d = document.createElement('div'), row = { d, e }; render(d, e); log.append(d); rows.set(e.id, row); all.push(row)
+  }
+  async function poll() {
+    try {
+      const data = await (await fetch(`/conversation?after=${after}`)).json()
+      const follow = following()
+      for (const e of data.entries || []) add(e)
+      if (data.next != null) after = data.next
+      document.getElementById('empty').hidden = all.length > 0
+      document.getElementById('st').textContent = data.paused ? 'PAUSED' : 'LIVE'
+      count.textContent = `${all.length} ENTRIES` + (follow ? ' - FOLLOWING' : '')
+      if (follow) log.scrollTop = log.scrollHeight
+    } catch (e) { count.textContent = 'RECONNECTING' }
+    setTimeout(poll, 700)
+  }
+  const latest = document.getElementById('latest'), copy = document.getElementById('copy')
+  const following = () => log.scrollTop + log.clientHeight >= log.scrollHeight - 8
+  log.addEventListener('scroll', () => { latest.hidden = following() })
+  latest.onclick = () => { log.scrollTop = log.scrollHeight; latest.hidden = true }
+  copy.onclick = async () => {
+    const text = all.map(({ e }) => `[${clock(e.t)}] ${e.who === 'event' ? '' : (WHO[e.who] || e.who) + ': '}${e.text.trim()}`).join('\n')
+    try { await navigator.clipboard.writeText(text) } catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove() }
+    copy.textContent = 'COPIED'; setTimeout(() => (copy.textContent = 'COPY'), 1200)
+  }
+  poll()
+</script>
+</body>
+</html>

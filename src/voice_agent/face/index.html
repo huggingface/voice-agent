@@ -335,13 +335,14 @@
   const menu = document.getElementById('menu'), zz = document.getElementById('zz')
   let menuAt = 0
   // SHOW TERMINAL only while a coding agent is on screen
-  const menuItems = () => [paused ? 'RESUME' : 'PAUSE', ...(key !== HOME ? ['SHOW TERMINAL'] : []), 'QUIT']
+  const menuItems = () => [paused ? 'RESUME' : 'PAUSE', 'SHOW HISTORY', ...(key !== HOME ? ['SHOW TERMINAL'] : []), 'QUIT']
   function drawMenu() { menu.innerHTML = menuItems().map((t, i) => `<div class="${i === menuAt ? 'on' : ''}" data-i="${i}">${t}</div>`).join('') }
   function openMenu() { menuAt = 0; drawMenu(); menu.hidden = false }
   function closeMenu() { menu.hidden = true }
   function pick(i) {
     const item = menuItems()[i]; closeMenu()
     if (item === 'QUIT') send({ type: 'quit' })
+    else if (item === 'SHOW HISTORY') send({ type: 'history' })
     else if (item === 'SHOW TERMINAL') send({ type: 'console' })
     else setPaused(!paused)
   }
