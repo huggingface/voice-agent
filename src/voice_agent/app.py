@@ -282,11 +282,12 @@ class App:
     async def _check_tools(self) -> str:
         """Offer the next new or changed tool, drop deleted ones. Returns a note for the spoken announcement."""
         root, note = user_tools.TOOLS_DIR, ""
-        for name in [n for n in self.user_tools if not (root / n).is_dir()]:
+        approved = user_tools.approved_digests(root)
+        for name in [n for n in {*self.user_tools, *approved} if not (root / n).is_dir()]:
             self._unregister(name)
             user_tools.forget(root, name)
+            approved.pop(name, None)
             note += f" The {name} tool was removed."
-        approved = user_tools.approved_digests(root)
         for folder in sorted(root.iterdir()) if root.is_dir() else []:
             if not folder.is_dir() or not user_tools.NAME.match(folder.name):
                 continue
