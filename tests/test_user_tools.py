@@ -104,6 +104,7 @@ def test_script_io_limits_timeout_and_cancellation(tmp_path):
             "bad": "print('not json')",
             "list": "print('[]')",
             "extra": "print('{}\\n{}')",
+            "deep": "print('['*1200+']'*1200)",
             "fail": "import sys; print('failed detail',file=sys.stderr); sys.exit(3)",
             "huge": "print('x'*10000)",
             "noisy": "import sys; sys.stderr.write('x'*10000); print('{}')",
@@ -120,11 +121,25 @@ def test_script_io_limits_timeout_and_cancellation(tmp_path):
             while True:
                 ticks += 1
                 await asyncio.sleep(.005)
+        # Edit the installed helper after invocation starts but before it imports:
+        # the running call must retain approved bytes; the next call is refused.
+        snap_code = "import json,sys,time,os; a=json.load(sys.stdin); open(a['ready'],'w').close();\nwhile not os.path.exists(a['go']): time.sleep(.005)\nfrom helper import VALUE\nprint(json.dumps({'value':VALUE}))"
+        snap_folder = bundle(root, name="snapshot", code=snap_code)
+        (snap_folder / 'helper.py').write_text('VALUE = 1\n')
+        snap_tool = read_user_tool(snap_folder, set()); approve(root, snap_tool)
+        ready, go = tmp_path / 'ready', tmp_path / 'go'
+        snapshot = asyncio.create_task(run_script(snap_tool, {'ready':str(ready),'go':str(go)}))
+        async with asyncio.timeout(2):
+            while not ready.exists(): await asyncio.sleep(.005)
+        (snap_folder / 'helper.py').write_text('VALUE = 2\n')
+        go.touch()
+        assert await snapshot == {'value':1}
+        assert 'error' in await run_script(snap_tool, {})
         ticker = asyncio.create_task(tick())
         try:
             assert await run_script(loaded["echo"], {"hello": "world"}) == {"hello": "world"}
             assert ticks > 2
-            for name in ("bad", "list", "extra", "fail", "huge", "noisy"):
+            for name in ("bad", "list", "extra", "deep", "fail", "huge", "noisy"):
                 result = await run_script(loaded[name], {})
                 assert "error" in result and len(result["error"]) < 1000
             assert "timed out" in (await run_script(loaded["wait"], {}, timeout=.05))["error"]

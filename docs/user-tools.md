@@ -37,15 +37,16 @@ outside the bundle hash.
 3. Rename the staged folder into `<name>/`, then call `load_user_tools(root, reserved)` again.
    Do not register the staged `UserTool`: its paths refer to `<name>.new`.
 4. Register the returned tools and send their schemas to the voice session. At every invocation,
-   `run_script(tool, args)` rereads the bundle and the approval record in a worker thread. A changed,
+   `run_script(tool, args)` copies and rechecks the bundle and approval record in a worker thread. A changed,
    replaced, revoked or still-staged bundle returns an error and does not run.
 
 The digest covers every regular file's relative path, bytes and executable bits. It does not include
 the containing folder's absolute path, so installation by rename preserves approval. Symlinks and
-special files are rejected. Scripts should keep mutable state and generated artifacts **outside**
-their own bundle. Python bytecode writes are disabled by the runner; other bundled-file writes
-invalidate approval on the next call. The bundle is checked before invocation; this is a version
-approval mechanism, not protection against another local process actively changing running code.
+special files are rejected. Scripts must keep mutable state and generated artifacts **outside**
+their own bundle. Each invocation executes a private temporary copy of the approved bytes, so editing
+the installed tool during a call cannot change that call’s bundled imports. The copy is removed after
+execution; writes inside it do not persist. Python bytecode writes are disabled. Approval pins bundled
+code, not arbitrary external dependencies or the files it reads/writes as part of its task.
 
 `forget(root, name)` revokes approval; the app may then remove the folder. A previously loaded handler
 also stops working after revocation. Missing, edited, invalid or unapproved tools are logged and skipped
