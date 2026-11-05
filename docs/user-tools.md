@@ -29,16 +29,23 @@ outside the bundle hash.
 
 ## Build and approve
 
-1. Build or revise in `<name>.new/`. `read_user_tool(folder, reserved)` accepts a matching staging
-   folder, validates the manifest's required fields and object-schema shape, and reads the bundle
-   without executing it. Supply only reserved **built-in** names, not previously loaded user names.
-2. On the user's ADD action, `approve(root, tool)` rechecks the exact bytes and writes
-   `approved.json` atomically. The state file maps names to SHA-256 digests.
-3. Rename the staged folder into `<name>/`, then call `load_user_tools(root, reserved)` again.
-   Do not register the staged `UserTool`: its paths refer to `<name>.new`.
-4. Register the returned tools and send their schemas to the voice session. At every invocation,
+A tool is built, changed or deleted by an ordinary coding job: the voice model calls `start_agent` with
+cwd `TOOLS_DIR` and a task that starts with "Read TOOLSKILL.md first" (`src/voice_agent/TOOLSKILL.md`,
+the brief for the coding agent). The job works in `<name>/` directly.
+
+1. After every job, `App._check_tools()` reads each `<name>/` with `read_user_tool(folder, reserved)`
+   (built-in names only) and compares its digest with `approved_digests(root)`. The first new or changed
+   tool is offered in the bubble with ADD / DISCARD; a changed tool is unregistered until then. Folders
+   that are gone are unregistered and `forget`-ten.
+2. On ADD the app rereads the folder and refuses it if its digest differs from the one shown, then calls
+   `approve(root, tool)`, registers it and sends the new tool list to the voice session (`set_tools()`).
+   DISCARD deletes a new tool's folder and leaves a changed one switched off.
+3. At startup `load_user_tools(root, reserved)` registers only approved, unchanged tools. At every call
    `run_script(tool, args)` rereads the bundle and the approval record in a worker thread. A changed,
    replaced, revoked or still-staged bundle returns an error and does not run.
+
+`read_user_tool` also accepts a matching `<name>.new/` staging folder, for callers that build beside the
+installed copy; `load_user_tools` never loads those.
 
 The digest covers every regular file's relative path, bytes and executable bits. It does not include
 the containing folder's absolute path, so installation by rename preserves approval. Symlinks and

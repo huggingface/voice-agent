@@ -31,6 +31,12 @@ while coding jobs keep working; click the mascot to wake it. Quit asks first if 
 just ask: *"pause"*, *"quit"* or *"show me the history"* (the agent finishes speaking first). Show History opens
 everything said this session, in the bubble style, for when a reply went by too fast.
 
+Ask for new abilities: *"make me a tool that opens folders in Finder"*. A coding agent builds a small tool for
+it (following [`TOOLSKILL.md`](src/voice_agent/TOOLSKILL.md)) in `~/.local/share/voice-agent/tools/`, and the
+bubble asks you to **ADD** it; from then on the agent calls it directly, in under a second. Ask the same way to
+change or delete a tool. A changed tool stays off until you add it again. Tools run as you, without a sandbox:
+add only what you asked for. Details: [`docs/user-tools.md`](docs/user-tools.md).
+
 Options: `--mascot pip` picks the mascot (`hug`, the default, `mumble`, `pip` or `hoot`);
 `--size 1.5` (or `0.7`) scales it; `--keyboard` adds a small key to click for typing;
 `--no-window` shows it in your browser instead;
@@ -51,7 +57,7 @@ speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/
 | `src/voice_agent/app.py` | entry point: wires the voice session, tools, jobs and face together |
 | `src/voice_agent/realtime.py` | client for the OpenAI-Realtime-compatible HF-voice endpoint |
 | `src/voice_agent/audio.py` | microphone and speaker (PCM16, sounddevice) with speech-to-speech's echo canceller (`vendor/`) |
-| `src/voice_agent/tools.py` | tool registry the voice model calls |
+| `src/voice_agent/tools.py` | tool registry the voice model calls, and the user's own tools (load, approve, run) |
 | `src/voice_agent/face_server.py`, `face/` | local page with the mascot and bubble, fed over a websocket |
 | `src/voice_agent/jobs/` | session manager and coding-agent adapters (separate PR) |
 
