@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from .face_server import FaceServer
 from .realtime import RealtimeSession
+from . import tools as user_tools  # the user's own tools: tools/<name>/tool.json + run (see make_tool)
 from .tools import Tools
 
 from .attachments import file_inputs, take_screenshot
@@ -38,7 +40,21 @@ their answer on with answer_question.
 When the user shares files or a screenshot, pass their full paths to the coding agent in the task or a follow-up.
 While a job is working, use steer_agent when the user changes direction or wants something done now, and
 queue_followup for things to do after the current turn. Tell the user which one happened ("delivery" in the result).
-Ask before stopping a job."""
+Ask before stopping a job.
+When the user wants a new ability you don't have (e.g. "a tool that opens folders in Finder"), call make_tool:
+a coding agent builds it in about a minute and the user clicks ADD. To change one of their tools, call make_tool
+with its name. After ADD you can call the tool directly."""
+
+# The brief for a job that builds or changes one of the user's tools. {what} is the user's request.
+TOOL_BRIEF = """{intro}: {what}
+
+Work only in this folder. It must contain:
+- tool.json: {{"name": "{name}", "description": "<one short line saying what it does>",
+  "parameters": <a JSON Schema object for its arguments>, "run": ["./run"]}}
+- run: an executable script (any language already on this machine) that reads one JSON object of arguments
+  on stdin, does the work, and prints one JSON object on stdout: a short result, or {{"error": "..."}}.
+It must finish well within 20 seconds. Don't install anything system-wide; ask first if you would need to.
+Try it once with sample arguments, then say in one sentence what the tool does."""
 
 try:  # the agents the jobs backend supports; Hermes appears here once it is registered
     from .jobs.backends import BACKENDS
@@ -89,12 +105,20 @@ class App:
         self.audio = None
         self.current_job: str | None = None
         self._announced: set[str] = set()  # event ids already queued for speech
+        self.user_tools: dict = {}  # name -> user_tools.UserTool, approved and registered
+        self._tool_jobs: dict[str, str] = {}  # job id -> the tool it is building
+        self._offered: dict[str, str] = {}  # tool name -> digest shown with ADD / DISCARD
+        self._reserved: set[str] = set()
         self.history: list[dict] = []  # this run's conversation, for show_history; kept in memory only
         self._speaking: dict | None = None  # the agent reply that "said" deltas are still adding to
         self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS + "\n" + agents_note(self.agents),
                                        self._play, self._on_voice_event, rate)
         self._add_display_tools()
         self.jobs = self._add_job_tools(jobs)
+        self._reserved = set(self.tools.names())  # the user's tools can't take a built-in name
+        if self.jobs is not None:
+            for tool in user_tools.load_user_tools(user_tools.TOOLS_DIR, self._reserved):
+                self._register(tool)
 
     # --- face ------------------------------------------------------------
     def _play(self, pcm: bytes) -> None:
@@ -248,7 +272,104 @@ class App:
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: self._open_console(pick(job_id)))
         self.tools.add("stop_agent", "Stop a job. Confirm with the user first.", {
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
+        self.tools.add("make_tool", "Have a coding agent build a new tool for you, or change one the user made. Takes about"
+                       " a minute; the user then clicks ADD in the bubble.", {
+            "type": "object", "required": ["what", "name"], "properties": {
+                "what": {"type": "string", "description": "What the tool should do, in the user's words."},
+                "name": {"type": "string", "description": "Short lowercase name, e.g. finder. An existing name changes it."}}},
+            lambda what, name: self._make_tool(jobs, what, name))
+        self.tools.add("list_tools", "The tools the user made, with one line each.", {"type": "object", "properties": {}},
+                       lambda: {"tools": [{"name": t.name, "description": t.description} for t in self.user_tools.values()]})
+        self.tools.add("remove_tool", "Remove one of the user's tools. Confirm with the user first.", {
+            "type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}, self._remove_tool)
         return jobs
+
+    # --- the user's own tools ------------------------------------------------
+    # A job builds or changes a tool in tools/<name>.new/; ADD checks it, records its digest and moves it into
+    # place, DISCARD deletes it. Only approved, unchanged tools are ever registered.
+    def _register(self, tool) -> None:
+        self.user_tools[tool.name] = tool
+        self.tools.add(tool.name, tool.description, tool.parameters, lambda **args: user_tools.run_script(tool, args))
+
+    async def _make_tool(self, jobs, what: str, name: str) -> dict:
+        name = name.strip().lower()
+        if not user_tools.NAME.match(name):
+            return {"error": "the name must be lowercase letters, digits or _, e.g. finder"}
+        if name in self._reserved:
+            return {"error": f"{name} is a built-in tool; pick another name"}
+        agent = next((a for a in ("claude", "codex") if a in self.agents), None)
+        if agent is None:
+            return {"error": "building a tool needs Claude Code or Codex installed"}
+        root = user_tools.TOOLS_DIR
+        final, new = root / name, root / f"{name}.new"
+        shutil.rmtree(new, ignore_errors=True)
+        if final.exists():
+            shutil.copytree(final, new)
+            intro = "Change the tool in this folder for a voice assistant"
+        else:
+            new.mkdir(parents=True)
+            intro = "Build a small tool for a voice assistant"
+        result = await jobs.start_agent(agent, TOOL_BRIEF.format(intro=intro, what=what, name=name), cwd=str(new))
+        if job := result.get("job_id"):
+            self.current_job, self._tool_jobs[job] = job, name
+        return {**result, "tool": name, "note": "Say it takes about a minute and that they click ADD when it's ready."}
+
+    async def _tool_ready(self, ev: dict) -> str:
+        """A tool job ended: offer the tool with ADD / DISCARD. Returns a note for the spoken announcement."""
+        name = self._tool_jobs.pop(ev.get("job_id"), None)
+        if name is None:
+            return ""
+        new = user_tools.TOOLS_DIR / f"{name}.new"
+        if ev.get("type") == "job_failed":
+            shutil.rmtree(new, ignore_errors=True)
+            return f" The {name} tool was not made."
+        try:
+            tool = user_tools.read_user_tool(new, self._reserved)
+            if tool.name != name:
+                raise ValueError(f"tool.json names it {tool.name!r}, not {name!r}")
+        except ValueError as e:
+            await self.face.send(type="bubble", text=f"The {name} tool can't be used: {e}", links=[])
+            return f" But the {name} tool can't be used: {e}. Offer to try again."
+        self._offered[name] = tool.digest
+        await self.face.send(type="bubble", text=f"NEW TOOL: {name.upper()} - {tool.description}", links=[],
+                             ask={"action": "tool", "name": name, "yes": "ADD", "no": "DISCARD"})
+        return f" It built the {name} tool ({tool.description}). Tell the user to click ADD in the bubble to use it."
+
+    async def _answer_tool(self, name: str, add: bool) -> None:
+        """Only the user's click adds a tool: the files must be the ones that were offered."""
+        root = user_tools.TOOLS_DIR
+        new, offered = root / f"{name}.new", self._offered.pop(name, None)
+        if not add or offered is None:
+            shutil.rmtree(new, ignore_errors=True)
+            await self.face.send(type="bubble", text="Discarded.", links=[])
+            return
+        try:
+            tool = user_tools.read_user_tool(new, self._reserved)
+            if tool.digest != offered:
+                raise ValueError("it changed after it was shown")
+            shutil.rmtree(root / name, ignore_errors=True)
+            new.rename(root / name)
+            tool = user_tools.read_user_tool(root / name, self._reserved)
+            user_tools.approve(root, tool)
+        except (ValueError, OSError) as e:
+            await self.face.send(type="bubble", text=f"Not added: {e}", links=[])
+            return
+        self._register(tool)
+        await self.session.set_tools()
+        self._log("event", f"TOOL {name} - ADDED".upper())
+        await self.face.send(type="bubble", text=f"Added {name}.", links=[])
+        await self.session.notify(f"The user added the {name} tool ({tool.description}); you can call it now.")
+
+    async def _remove_tool(self, name: str) -> dict:
+        if name not in self.user_tools:
+            return {"error": f"no tool called {name}", "tools": list(self.user_tools)}
+        self.user_tools.pop(name)
+        self.tools.remove(name)
+        user_tools.forget(user_tools.TOOLS_DIR, name)
+        shutil.rmtree(user_tools.TOOLS_DIR / name, ignore_errors=True)
+        await self.session.set_tools()
+        self._log("event", f"TOOL {name} - REMOVED".upper())
+        return {"removed": name}
 
     SPOKEN = {"job_done": "finished", "job_failed": "failed", "job_waiting": "needs your input"}
     # Allow / Deny in each backend's native schema (see docs/jobs.md)
@@ -272,13 +393,13 @@ class App:
         await self.face.send(type="bubble", text=f"{ev.get('message', 'Allow?')} {detail}".strip(), links=[],
                              ask={"job_id": ev["job_id"], "request_id": req["id"]})
 
-    async def _announce(self, ev: dict) -> None:
+    async def _announce(self, ev: dict, note: str = "") -> None:
         """Queue a job event for speech once; acknowledge it to the job manager when delivered."""
         eid = ev.get("event_id")
         if ev.get("type") not in self.SPOKEN or eid in self._announced:
             return
         self._announced.add(eid)
-        text = f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {self.SPOKEN[ev['type']]}: {ev.get('message', '')}"
+        text = f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {self.SPOKEN[ev['type']]}: {ev.get('message', '')}{note}"
         pending = lambda: any(p.get("event_id") == eid for p in self.jobs.pending_notifications())
         await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None,
                                   still_relevant=pending if eid else (lambda: True))
@@ -301,6 +422,8 @@ class App:
             self._awake.set()
         elif msg["type"] == "console" and self.current_job:
             await self._open_console(self.current_job)
+        elif msg["type"] == "tool" and msg.get("name"):
+            await self._answer_tool(msg["name"], bool(msg.get("add")))
         elif msg["type"] == "history":
             await self._open_history()
         elif msg["type"] == "quit":
@@ -377,9 +500,11 @@ class App:
                 await self.face.send(type="identity", who=ev.get("agent", "default"))
             if ev.get("type") == "job_waiting":
                 await self._ask(ev)
+            note = ""
             if ev.get("type") in ("job_done", "job_failed"):
                 await self._home_unless_busy(ev.get("job_id"))
-            await self._announce(ev)
+                note = await self._tool_ready(ev)
+            await self._announce(ev, note)
 
     async def _home_unless_busy(self, finished: str | None) -> None:
         """At the end of an agent's turn, turn back into the default mascot, or into another agent still at work."""

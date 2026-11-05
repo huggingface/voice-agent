@@ -87,6 +87,10 @@ class RealtimeSession:
             elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                 break
 
+    async def set_tools(self) -> None:
+        """Send the current tool list to the open session; the server merges it and uses it from the next response."""
+        await self.send({"type": "session.update", "session": {"type": "realtime", "tools": self.tools.schemas()}})
+
     async def send(self, event: dict) -> None:
         if self.ws is not None and not self.ws.closed:
             await self.ws.send_str(json.dumps(event))

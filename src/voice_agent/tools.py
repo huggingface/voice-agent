@@ -33,6 +33,12 @@ class Tools:
     def add(self, name: str, description: str, parameters: dict, handler: Handler) -> None:
         self._tools[name] = Tool(name, description, parameters, handler)
 
+    def remove(self, name: str) -> None:
+        self._tools.pop(name, None)
+
+    def names(self) -> list[str]:
+        return list(self._tools)
+
     def schemas(self) -> list[dict]:
         return [t.schema() for t in self._tools.values()]
 
