@@ -276,18 +276,25 @@ class App:
         self.tools.add(tool.name, tool.description, tool.parameters, lambda **args: user_tools.run_script(tool, args))
 
     def _unregister(self, name: str) -> None:
-        self.user_tools.pop(name, None)
-        self.tools.remove(name)
+        if self.user_tools.pop(name, None) is not None:  # never a built-in tool, whatever a folder is called
+            self.tools.remove(name)
 
     async def _check_tools(self) -> str:
         """Offer the next new or changed tool, drop deleted ones. Returns a note for the spoken announcement."""
-        root, note = user_tools.TOOLS_DIR, ""
+        root, note, before = user_tools.TOOLS_DIR, "", set(self.user_tools)
         approved = user_tools.approved_digests(root)
         for name in [n for n in {*self.user_tools, *approved} if not (root / n).is_dir()]:
             self._unregister(name)
             user_tools.forget(root, name)
             approved.pop(name, None)
             note += f" The {name} tool was removed."
+        note += await self._offer_next(root, approved)
+        if set(self.user_tools) != before:
+            await self.session.set_tools()  # the model must not keep a tool that is gone or switched off
+        return note
+
+    async def _offer_next(self, root, approved: dict) -> str:
+        note = ""
         for folder in sorted(root.iterdir()) if root.is_dir() else []:
             if not folder.is_dir() or not user_tools.NAME.match(folder.name):
                 continue
@@ -297,6 +304,7 @@ class App:
                 if tool.name != name:
                     raise ValueError(f"tool.json names it {tool.name!r}, not {name!r}")
             except ValueError as e:
+                self._unregister(name)  # a broken edit switches an added tool off
                 if self._broken.get(name) != str(e):  # say it once, not after every job
                     self._broken[name] = str(e)
                     note += f" The {name} tool can't be used yet: {e}."
@@ -305,9 +313,7 @@ class App:
             if approved.get(name) == tool.digest or self._offered.get(name) == tool.digest:
                 continue
             changed = name in approved
-            if changed:
-                self._unregister(name)  # an edited tool is off until the user adds it again
-                await self.session.set_tools()
+            self._unregister(name)  # an edited tool is off until the user adds it again
             self._offered = {name: tool.digest}  # one question at a time; the next one after the answer
             label = "CHANGED TOOL" if changed else "NEW TOOL"
             await self.face.send(type="bubble", text=f"{label}: {name.upper()} - {tool.description}", links=[],
@@ -317,13 +323,16 @@ class App:
 
     async def _answer_tool(self, name: str, add: bool) -> None:
         """Only the user's click adds a tool, and only the files that were shown."""
-        root, offered = user_tools.TOOLS_DIR, self._offered.pop(name, None)
+        root = user_tools.TOOLS_DIR
+        if not user_tools.NAME.fullmatch(name) or name not in self._offered:
+            return  # not the tool on the card (or a stale click): touch nothing
+        offered = self._offered.pop(name)
         try:
             tool = user_tools.read_user_tool(root / name, self._reserved)
         except ValueError as e:
             await self.face.send(type="bubble", text=f"Not added: {e}", links=[])
             return
-        if add and (offered is None or tool.digest != offered):
+        if add and tool.digest != offered:
             await self.face.send(type="bubble", text=f"Not added: the {name} tool changed after it was shown.", links=[])
             return
         if not add:
@@ -334,7 +343,11 @@ class App:
                 text = f"Kept the {name} tool off. Ask to fix or delete it."
             await self.face.send(type="bubble", text=text, links=[])
         else:
-            user_tools.approve(root, tool)
+            try:
+                user_tools.approve(root, tool)  # rechecks the bytes: they may have changed since the read
+            except ValueError as e:
+                await self.face.send(type="bubble", text=f"Not added: {e}", links=[])
+                return
             self._register(tool)
             await self.session.set_tools()
             self._log("event", f"TOOL {name} - ADDED".upper())

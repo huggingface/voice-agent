@@ -181,7 +181,18 @@ def test_tools_folder_is_checked_after_each_job(tmp_path, monkeypatch):
         await app._check_tools()
         await app._control({"type": "tool", "name": "timer", "add": False})
         assert not (tmp_path / "timer").exists() and "timer" not in approved
+        n = len(updates)
         shutil.rmtree(tmp_path / "finder")
         assert "removed" in await app._check_tools() and "finder" not in app.tools.names() and "finder" not in approved
+        assert len(updates) == n + 1 and "finder" not in updates[-1]  # the session drops it too
+
+        # the page can only answer for the tool on the card: other names, even "../x", touch nothing
+        outside = tmp_path.parent / f"{tmp_path.name}-outside"
+        write("probe", "Probe")
+        (tmp_path / "probe").rename(outside)
+        for name in (f"../{outside.name}", "probe", "Nope"):
+            await app._control({"type": "tool", "name": name, "add": False})
+        assert outside.exists()
+        shutil.rmtree(outside)
 
     asyncio.run(run())
