@@ -257,7 +257,7 @@
       }
       if (ask) pendingAsk = ask
       // a permission request gets Allow / Deny; the quit question names its own buttons
-      const labels = pendingAsk && pendingAsk.action === 'quit' ? [pendingAsk.yes, pendingAsk.no] : ['ALLOW', 'DENY']
+      const labels = pendingAsk && pendingAsk.yes ? [pendingAsk.yes, pendingAsk.no] : ['ALLOW', 'DENY']
       if (pendingAsk) for (const [label, allow] of [[labels[0], true], [labels[1], false]]) {
         const btn = document.createElement('button'); btn.className = 'pbtn' + (allow ? ' dark' : ''); btn.textContent = label
         btn.onclick = () => {

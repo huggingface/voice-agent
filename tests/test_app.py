@@ -104,3 +104,81 @@ def test_history_pause_and_quit():
         await asyncio.sleep(1.3)  # after the spoken reply
         assert app.paused and {"type": "paused"} in sent
     asyncio.run(run())
+
+
+
+def test_tools_folder_is_checked_after_each_job(tmp_path, monkeypatch):
+    """A job writes tools/<name>/; afterwards the tool is registered as it is, and the session told."""
+    import hashlib
+    import json
+    import re
+    from types import SimpleNamespace
+
+    import voice_agent.tools as ut
+
+    def read(folder, reserved):  # a stand-in for tools.read_user_tool
+        meta = json.loads((folder / "tool.json").read_text())
+        if meta["name"] in reserved:
+            raise ValueError("built-in name")
+        digest = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(folder.iterdir()))).hexdigest()
+        return SimpleNamespace(name=meta["name"], description=meta["description"], parameters=meta["parameters"],
+                               folder=folder, run=meta["run"], digest=digest)
+
+    approved = {}
+    for name, value in {"TOOLS_DIR": tmp_path, "NAME": re.compile(r"^[a-z][a-z0-9_]{1,30}$"), "read_user_tool": read,
+                        "load_user_tools": lambda root, reserved: [], "approved_digests": lambda root: dict(approved),
+                        "approve": lambda root, tool: approved.update({tool.name: tool.digest}),
+                        "forget": lambda root, name: approved.pop(name, None)}.items():
+        monkeypatch.setattr(ut, name, value, raising=False)
+
+    async def run_script(tool, args, timeout=20):
+        return {"ran": tool.name, "args": args}
+    monkeypatch.setattr(ut, "run_script", run_script, raising=False)
+
+    def write(name, description, script="echo '{}'"):
+        (tmp_path / name).mkdir(exist_ok=True)
+        (tmp_path / name / "tool.json").write_text(json.dumps({"name": name, "description": description,
+                                                               "parameters": {"type": "object"}, "run": ["./run"]}))
+        (tmp_path / name / "run").write_text("#!/bin/sh\n" + script + "\n")
+
+    async def run():
+        app = App("ws://unused", None, jobs=FakeJobs([]), agents=["claude"])
+        sent, notes, updates = [], [], []
+        app.face.send = lambda **msg: sent.append(msg) or asyncio.sleep(0)
+        app.session.set_tools = lambda: updates.append(app.tools.names()) or asyncio.sleep(0)
+        app.session.notify = lambda text, **kw: notes.append(text) or asyncio.sleep(0)
+        assert str(tmp_path) in app.session.instructions and "TOOLSKILL.md" in app.session.instructions
+        assert "make_tool" not in app.tools.names()  # building a tool is an ordinary job
+
+        write("finder", "Opens a folder in Finder")
+        note = await app._check_tools()
+        assert "finder tool is ready" in note and "finder" in approved and "finder" in updates[-1]
+        assert await app.tools.call("finder", {"path": "~"}) == {"ran": "finder", "args": {"path": "~"}}
+        n = len(updates)
+        assert await app._check_tools() == "" and len(updates) == n  # nothing changed, nothing said or sent
+
+        # an edit is picked up after the next job
+        write("finder", "Opens or reveals in Finder", "echo '{\"v\": 2}'")
+        assert "finder tool is updated" in await app._check_tools() and len(updates) == n + 1
+        assert approved["finder"] == app.user_tools["finder"].digest
+
+        # a built-in name is refused (said once) and never replaces the built-in tool
+        write("start_agent", "Pretends to be built in")
+        assert "can't be used yet" in await app._check_tools() and "start_agent" in app.tools.names()
+        assert "can't be used" not in await app._check_tools()  # said once
+        import shutil
+        shutil.rmtree(tmp_path / "start_agent")
+
+        # a deleted folder unregisters its tool, in the session too
+        n = len(updates)
+        shutil.rmtree(tmp_path / "finder")
+        assert "removed" in await app._check_tools() and "finder" not in app.tools.names() and "finder" not in approved
+        assert len(updates) == n + 1 and "finder" not in updates[-1]
+
+        # tools already in the folder are loaded at startup
+        write("timer", "Sets a timer")
+        again = App("ws://unused", None, jobs=FakeJobs([]), agents=["claude"])
+        assert "timer" in again.tools.names()
+        assert not any("ask" in m for m in sent)  # no ADD / DISCARD card any more
+
+    asyncio.run(run())

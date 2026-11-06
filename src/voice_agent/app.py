@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .face_server import FaceServer
 from .realtime import RealtimeSession
+from . import tools as user_tools  # the user's own tools: tools/<name>/tool.json + run (see TOOLSKILL.md)
 from .tools import Tools
 
 from .attachments import file_inputs, take_screenshot
@@ -38,7 +39,13 @@ their answer on with answer_question.
 When the user shares files or a screenshot, pass their full paths to the coding agent in the task or a follow-up.
 While a job is working, use steer_agent when the user changes direction or wants something done now, and
 queue_followup for things to do after the current turn. Tell the user which one happened ("delivery" in the result).
-Ask before stopping a job."""
+Ask before stopping a job.
+When the user wants a new ability you don't have ("make me a tool that opens folders in Finder"), or wants one of
+their tools changed or deleted, call start_agent with Claude Code, cwd {tools} and the task
+"Read {skill} first. Then: <their request>". It takes about a minute; when the job is done you can call the
+new tool directly."""
+
+TOOLSKILL = Path(__file__).with_name("TOOLSKILL.md")  # how a coding agent builds one of the user's tools
 
 try:  # the agents the jobs backend supports; Hermes appears here once it is registered
     from .jobs.backends import BACKENDS
@@ -89,12 +96,19 @@ class App:
         self.audio = None
         self.current_job: str | None = None
         self._announced: set[str] = set()  # event ids already queued for speech
+        self.user_tools: dict = {}  # name -> user_tools.UserTool, registered
+        self._broken: dict[str, str] = {}  # tool folder -> why it can't be used (said once)
+        self._reserved: set[str] = set()
         self.history: list[dict] = []  # this run's conversation, for show_history; kept in memory only
         self._speaking: dict | None = None  # the agent reply that "said" deltas are still adding to
-        self.session = RealtimeSession(url, token, self.tools, INSTRUCTIONS + "\n" + agents_note(self.agents),
+        instructions = INSTRUCTIONS.replace("{tools}", str(user_tools.TOOLS_DIR)).replace("{skill}", str(TOOLSKILL))
+        self.session = RealtimeSession(url, token, self.tools, instructions + "\n" + agents_note(self.agents),
                                        self._play, self._on_voice_event, rate)
         self._add_display_tools()
         self.jobs = self._add_job_tools(jobs)
+        self._reserved = set(self.tools.names())  # the user's tools can't take a built-in name
+        if self.jobs is not None:
+            self._sync_tools()
 
     # --- face ------------------------------------------------------------
     def _play(self, pcm: bytes) -> None:
@@ -250,6 +264,56 @@ class App:
             "type": "object", "properties": {"job_id": job_id}}, lambda job_id=None: jobs.stop_agent(pick(job_id)))
         return jobs
 
+    # --- the user's own tools ---------------------------------------------
+    # A coding job builds, changes or deletes them in tools/<name>/ (see TOOLSKILL.md). The folder is read at
+    # startup and after every job: each valid tool is registered as it is, and deleted or broken ones go.
+    def _register(self, tool) -> None:
+        self.user_tools[tool.name] = tool
+        self.tools.add(tool.name, tool.description, tool.parameters, lambda **args: user_tools.run_script(tool, args))
+
+    def _unregister(self, name: str) -> None:
+        if self.user_tools.pop(name, None) is not None:  # never a built-in tool, whatever a folder is called
+            self.tools.remove(name)
+
+    def _sync_tools(self) -> str:
+        """Register new and changed tools, drop deleted and broken ones. Returns what changed, to be spoken."""
+        root, note = user_tools.TOOLS_DIR, ""
+        approved = user_tools.approved_digests(root)
+        for name in [n for n in {*self.user_tools, *approved} if not (root / n).is_dir()]:
+            self._unregister(name)
+            user_tools.forget(root, name)
+            note += f" The {name} tool was removed."
+        for folder in sorted(root.iterdir()) if root.is_dir() else []:
+            if not folder.is_dir() or not user_tools.NAME.fullmatch(folder.name):
+                continue
+            name = folder.name
+            try:
+                tool = user_tools.read_user_tool(folder, self._reserved)
+                if tool.name != name:
+                    raise ValueError(f"tool.json names it {tool.name!r}, not {name!r}")
+                if approved.get(name) != tool.digest:
+                    user_tools.approve(root, tool)  # records the files as they are; a call runs only those
+            except ValueError as e:
+                self._unregister(name)  # a broken edit switches the tool off
+                if self._broken.get(name) != str(e):  # say it once, not after every job
+                    self._broken[name] = str(e)
+                    note += f" The {name} tool can't be used yet: {e}."
+                continue
+            self._broken.pop(name, None)
+            old = self.user_tools.get(name)
+            if old is None or old.digest != tool.digest:
+                note += f" The {name} tool is {'updated' if old else 'ready'} ({tool.description}); you can call it now."
+                self._register(tool)
+        return note
+
+    async def _check_tools(self) -> str:
+        """After a job: refresh the tools, and the voice session's list if it changed."""
+        before = {n: t.digest for n, t in self.user_tools.items()}
+        note = self._sync_tools()
+        if {n: t.digest for n, t in self.user_tools.items()} != before:
+            await self.session.set_tools()  # the model gets new tools and loses ones that are gone
+        return note
+
     SPOKEN = {"job_done": "finished", "job_failed": "failed", "job_waiting": "needs your input"}
     # Allow / Deny in each backend's native schema (see docs/jobs.md)
     ANSWERS = {"claude": ({"decision": "allow"}, {"decision": "deny"}),
@@ -272,13 +336,13 @@ class App:
         await self.face.send(type="bubble", text=f"{ev.get('message', 'Allow?')} {detail}".strip(), links=[],
                              ask={"job_id": ev["job_id"], "request_id": req["id"]})
 
-    async def _announce(self, ev: dict) -> None:
+    async def _announce(self, ev: dict, note: str = "") -> None:
         """Queue a job event for speech once; acknowledge it to the job manager when delivered."""
         eid = ev.get("event_id")
         if ev.get("type") not in self.SPOKEN or eid in self._announced:
             return
         self._announced.add(eid)
-        text = f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {self.SPOKEN[ev['type']]}: {ev.get('message', '')}"
+        text = f"{ev.get('agent', 'The agent')} job {ev.get('job_id')} {self.SPOKEN[ev['type']]}: {ev.get('message', '')}{note}"
         pending = lambda: any(p.get("event_id") == eid for p in self.jobs.pending_notifications())
         await self.session.notify(text, on_delivered=(lambda: self.jobs.acknowledge(eid)) if eid else None,
                                   still_relevant=pending if eid else (lambda: True))
@@ -377,9 +441,11 @@ class App:
                 await self.face.send(type="identity", who=ev.get("agent", "default"))
             if ev.get("type") == "job_waiting":
                 await self._ask(ev)
+            note = ""
             if ev.get("type") in ("job_done", "job_failed"):
                 await self._home_unless_busy(ev.get("job_id"))
-            await self._announce(ev)
+                note = await self._check_tools()
+            await self._announce(ev, note)
 
     async def _home_unless_busy(self, finished: str | None) -> None:
         """At the end of an agent's turn, turn back into the default mascot, or into another agent still at work."""
@@ -503,7 +569,23 @@ def main() -> None:
         api.focus_window()
 
     window.events.loaded += on_loaded
+    accept_first_click()
     webview.start()
+
+
+def accept_first_click() -> None:
+    """macOS: a click on a button in the bubble (ALLOW, DENY, ...) acts at once, even while another app is
+    in front. By default WebKit spends that first click on bringing the window forward."""
+    if sys.platform != "darwin":
+        return
+    import objc
+    from webview.platforms.cocoa import BrowserView
+
+    def acceptsFirstMouse_(self, event):
+        return True
+
+    objc.classAddMethods(BrowserView.WebKitHost, [
+        objc.selector(acceptsFirstMouse_, selector=b"acceptsFirstMouse:", signature=b"Z@:@")])
 
 
 class WindowApi:
