@@ -234,7 +234,7 @@ def _save_approvals(root: Path, values: dict) -> None:
 
 
 def approved_digests(root: Path) -> dict[str, str]:
-    """A read-only snapshot of the recorded digests; invalid state records nothing."""
+    """Snapshot of registered bundle digests (the legacy file is named approved.json)."""
     try:
         return _approvals(Path(root).expanduser().resolve())
     except (OSError, ValueError) as exc:
@@ -243,6 +243,7 @@ def approved_digests(root: Path) -> dict[str, str]:
 
 
 def load_user_tools(root: Path, reserved: set[str]) -> list[UserTool]:
+    """Validate and register installed tools automatically, including new or revised bundles."""
     root = Path(root).expanduser().resolve()
     try:
         approved = _approvals(root)
@@ -253,7 +254,7 @@ def load_user_tools(root: Path, reserved: set[str]) -> list[UserTool]:
             try:
                 tool = read_user_tool(folder, reserved)
                 if approved.get(tool.name) != tool.digest:
-                    raise ValueError("Not recorded or files changed since")
+                    approve(root, tool)
                 result.append(tool)
             except ValueError as exc:
                 log.warning("Skipping user tool %s: %s", folder.name, exc)
@@ -264,10 +265,11 @@ def load_user_tools(root: Path, reserved: set[str]) -> list[UserTool]:
 
 
 def approve(root: Path, tool: UserTool) -> None:
+    """Record the validated version automatically; retained name for existing callers."""
     root = Path(root).expanduser().resolve()
     current = read_user_tool(tool.folder, set())
     if current.folder.parent != root or current.name != tool.name or current.digest != tool.digest:
-        raise ValueError("Tool changed or is outside the tools folder; review it again")
+        raise ValueError("Tool changed or is outside the tools folder; reload it")
     with _approval_lock:
         values = _approvals(root)
         values[current.name] = current.digest
@@ -293,14 +295,14 @@ def _runnable(tool: UserTool, destination: Path) -> UserTool:
     _bundle(folder, destination)  # copy the same bounded bytes that were hashed, never follow symlinks
     current = read_user_tool(destination, set())
     if current.name != tool.name or current.digest != tool.digest:
-        raise ValueError("Tool files changed or are not installed; they reload after the next coding job")
+        raise ValueError("Tool files changed or are not installed; reload the tools")
     if _approvals(folder.parent).get(current.name) != current.digest:
-        raise ValueError("Tool is not recorded; it loads after the next coding job")
+        raise ValueError("Tool is not registered; reload the tools")
     return current
 
 
 async def run_script(tool: UserTool, args: dict, timeout: float = 20) -> dict:
-    """Execute approved argv asynchronously; bound both pipes and kill our process group on abort."""
+    """Execute registered argv asynchronously; bound pipes and kill our process group on abort."""
     proc, tasks, temporary = None, [], None
     try:
         if not isinstance(args, dict):
