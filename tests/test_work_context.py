@@ -237,3 +237,41 @@ def test_app_exposes_context_tools_only_in_desktop_mode():
             spawn.assert_awaited_once_with("open", f"codex://threads/{CHAT}")
 
     asyncio.run(run())
+
+
+def test_briefing_reads_further_back_when_newest_turns_are_after_the_window():
+    async def run():
+        now = datetime(2026, 11, 5, 10, tzinfo=ZoneInfo("Europe/Zurich"))
+        night = datetime(2026, 11, 4, 23, tzinfo=now.tzinfo).isoformat()
+
+        def turn(ident, at):
+            return {"turn_id": ident, "status": "completed", "started_at": at, "completed_at": at,
+                    "messages": [{"role": "assistant", "text": f"Did {ident}", "item_id": ident}]}
+
+        morning = [turn(f"m{i}", datetime(2026, 11, 5, 8, i, tzinfo=now.tzinfo).isoformat()) for i in range(3)]
+        reads = []
+
+        class Reader:
+            async def list(self, query, limit):
+                return {"threads": [{"id": CHAT, "updatedAt": now.timestamp()}], "scanned": 1, "next_cursor": None,
+                        "scope": "local"}
+
+            async def read(self, thread_id, limit, cursor=None, **kwargs):
+                reads.append(cursor)
+                turns = [turn("overnight", night)] if cursor else morning
+                return {"thread_id": thread_id, "title": "Port fix", "project": "voice", "chat_url": f"codex://threads/{thread_id}",
+                        "updated_at": now.isoformat(), "links": [], "live_status": None, "status_source": "saved_history_only",
+                        "pending_questions": [], "turns": turns, "next_cursor": None if cursor else "older"}
+
+        @asynccontextmanager
+        async def source():
+            yield Reader()
+
+        with patch("voice_agent.work_context.saved_chats", source), \
+             patch("voice_agent.work_context.local_now", return_value=now):
+            result = await WorkContext().briefing()
+        assert reads == [None, "older"]  # one extra page, only because the 3 newest turns were all this morning
+        assert [a["thread_id"] for a in result["activity"]] == [CHAT]
+        assert result["activity"][0]["activity_evidence"][-1]["turn_id"] == "overnight"
+
+    asyncio.run(run())

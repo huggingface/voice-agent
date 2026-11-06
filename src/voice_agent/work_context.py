@@ -403,8 +403,16 @@ class WorkContext:
             async def inspect(thread):
                 async with semaphore:
                     try:
-                        return await reader.read(thread["id"], limit=3, metadata=thread,
+                        chat = await reader.read(thread["id"], limit=3, metadata=thread,
                                                  live_timeout=BRIEFING_LIVE_TIMEOUT)
+                        # The newest turns can all be from after the window (asked at 10:00 about a chat
+                        # used again this morning); look one page further back for the window's own turns.
+                        starts = [t["started_at"] for t in chat["turns"] if t.get("started_at")]
+                        if chat.get("next_cursor") and starts and datetime.fromisoformat(min(starts)) >= end:
+                            older = await reader.read(thread["id"], cursor=chat["next_cursor"], limit=8,
+                                                      include_live=False, metadata=thread)
+                            chat["older_turns"] = older["turns"]
+                        return chat
                     except Exception as exc:
                         errors.append({"thread_id": thread["id"], "error": str(exc)[:200]})
                         return None
@@ -424,7 +432,7 @@ class WorkContext:
         for chat in chats:
             relevant = [prs[p] for url in chat["links"] if (p := pr_url(url)) in prs]
             chat["priority"], chat["suggested_next_step"] = next_action(chat, relevant)
-            window_turns = [turn for turn in chat["turns"] if any(start <= datetime.fromisoformat(timestamp) < end
+            window_turns = [turn for turn in chat.pop("older_turns", []) + chat["turns"] if any(start <= datetime.fromisoformat(timestamp) < end
                             for timestamp in (turn["started_at"], turn["completed_at"]) if timestamp)]
             chat["activity_in_window"] = bool(window_turns)
             chat["activity_evidence"] = [{**m, "text": clip(m["text"], 360), "turn_id": t["turn_id"]}

@@ -86,14 +86,15 @@ class PeerInbox:
     async def _receive(self, reader, writer):
         self.clients.add(writer)
         try:
-            async with asyncio.timeout(3):
-                while line := await reader.readline():
-                    frame = json.loads(line)
-                    if (frame.get("type") == "control" and frame.get("action") == "peer_message_status"
-                            and frame.get("orig_msg_id") == self.message_id and frame.get("from") == self.expected_from
-                            and frame.get("status") in {"held", "delivered", "denied", "expired"}):
-                        await self.receipts.put(frame["status"])
-        except (OSError, ValueError, TimeoutError):
+            # No time limit: a "held" receipt can be followed on the same connection, minutes later, by
+            # "delivered" or "denied". close() ends the connection when the job is done.
+            while line := await reader.readline():
+                frame = json.loads(line)
+                if (frame.get("type") == "control" and frame.get("action") == "peer_message_status"
+                        and frame.get("orig_msg_id") == self.message_id and frame.get("from") == self.expected_from
+                        and frame.get("status") in {"held", "delivered", "denied", "expired"}):
+                    await self.receipts.put(frame["status"])
+        except (OSError, ValueError):
             pass
         finally:
             self.clients.discard(writer)
@@ -117,6 +118,7 @@ class ClaudeAppBackend:
     detach_on_stop = True  # Voice owns monitoring, not the desktop process/turn.
     poll_seconds = 0.5
     confirmation_timeout = 60
+    approval_timeout = 600  # a message held for approval in Claude; a lost receipt must not wait forever
     new_chat_timeout = 600
 
     def __init__(self, store=None):
@@ -209,6 +211,7 @@ class ClaudeAppBackend:
                             raise RuntimeError(f"Claude {status} the message; it was not approved. Check the chat before retrying")
                         held = status == "held"
                         if held:
+                            held_deadline = time.monotonic() + self.approval_timeout
                             await emit("job_waiting", "Approve the incoming voice message in Claude Code",
                                        request={"id": self.inbox.message_id, "method": "desktop_peer_approval"})
                         else:
@@ -253,6 +256,9 @@ class ClaudeAppBackend:
                 waiting = needs_input
                 if accepted and final and not needs_input and peer and peer.get("status") == "idle":
                     return {"state": "completed", "session_id": session["sessionId"], "message": final}
+                if held and time.monotonic() > held_deadline:
+                    raise RuntimeError("The voice message is still waiting for approval in Claude Code. Check the chat "
+                                       "before retrying; it may still arrive")
                 if not accepted and not held and time.monotonic() > deadline:
                     raise RuntimeError("Claude has not confirmed receiving this voice message. Check the chat before retrying; it may still arrive")
                 if accepted and not peer:

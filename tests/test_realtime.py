@@ -106,3 +106,37 @@ def test_parallel_lookups_finish_before_requesting_speech():
         assert not session._pending_tool_calls
 
     asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def test_tool_call_survives_a_closed_session_and_its_result_is_dropped():
+    async def run():
+        gate, started = asyncio.Event(), []
+
+        class Socket:
+            closed = False
+
+            def __init__(self):
+                self.sent = []
+
+            async def send_str(self, data):
+                self.sent.append(json.loads(data))
+
+        async def start_agent(task):
+            await gate.wait()
+            started.append(task)  # the side effect: a job starts even if the session closed meanwhile
+            return {"job_id": "1"}
+
+        tools = Tools()
+        tools.add("start_agent", "start", {"type": "object"}, start_agent)
+        session = RealtimeSession("ws://unused", None, tools, "brief", lambda b: None)
+        old = session.ws = Socket()
+        await session.handle({"type": "response.function_call_arguments.done", "call_id": "c1",
+                              "name": "start_agent", "arguments": json.dumps({"task": "build it"})})
+        session.ws = new = Socket()  # Pause or a reconnect replaced the session while the tool ran
+        gate.set()
+        await asyncio.gather(*list(session._tasks))
+        assert started == ["build it"]
+        assert not any(e.get("item", {}).get("type") == "function_call_output" for e in old.sent + new.sent)
+        assert session.tool_outputs_waiting == 0 and not session._pending_tool_calls
+
+    asyncio.run(asyncio.wait_for(run(), 2))

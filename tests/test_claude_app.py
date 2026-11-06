@@ -351,3 +351,41 @@ def test_desktop_tools_stay_reserved_when_main_loads_user_tools(tmp_path, monkey
         assert [r["who"] for r in app.history] == ["you", "agent"]
         await asyncio.sleep(0)  # Flush the mascot event scheduled by _on_voice_event.
     asyncio.run(run())
+
+
+def test_late_receipt_on_the_same_connection_is_not_dropped(tmp_path):
+    async def run():
+        directory = Path(tempfile.mkdtemp(prefix="voice-peer-", dir="/tmp"))
+        path = directory / "123.sock"
+
+        async def receive(reader, writer):
+            await reader.readline()
+            frame = json.loads(await reader.readline())
+            _, response = await asyncio.open_unix_connection(frame["from"].removeprefix("uds:"))
+            for status in ("held", "denied"):  # the user takes a while to decide in Claude
+                response.write((json.dumps({"type": "control", "action": "peer_message_status", "status": status,
+                                "orig_msg_id": frame["msg_id"], "from": "uds:" + str(path)}) + "\n").encode())
+                await response.drain()
+                await asyncio.sleep(3.2)
+            response.close()
+            writer.close()
+
+        server = await asyncio.start_unix_server(receive, path=str(path))
+        path.chmod(0o600)
+        key = tmp_path / "sessions" / ("123." + hashlib.sha256(str(path).encode()).hexdigest() + ".key")
+        write_json(key, {"peerToken": "test-peer-capability", "procStart": "start"})
+        key.chmod(0o600)
+        inbox = PeerInbox(tmp_path)
+        try:
+            proc = Mock(returncode=0, communicate=AsyncMock(return_value=(b"start\n", b"")))
+            with patch("voice_agent.jobs.claude_app.asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
+                await inbox.send({"pid": 123, "messagingSocketPath": str(path), "procStart": "start"}, "Run tests")
+            assert await asyncio.wait_for(inbox.receipts.get(), 1) == "held"
+            assert await asyncio.wait_for(inbox.receipts.get(), 5) == "denied"
+        finally:
+            await inbox.close()
+            server.close()
+            await server.wait_closed()
+        path.unlink()
+        directory.rmdir()
+    asyncio.run(run())

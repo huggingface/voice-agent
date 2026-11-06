@@ -70,12 +70,9 @@ class RealtimeSession:
                     await self._converse(ws)
         finally:
             self.ws = None
-            # A result belongs to the voice session that requested it. An old
-            # history lookup must not post into a newly reconnected session.
-            pending = list(self._tasks)
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+            # Tool calls keep running: cancelling start_agent or continue_*_chat halfway (Pause closes the
+            # socket) could half-send an instruction. A result that comes back after this session has
+            # closed is dropped in _run_tool, so it never posts into a newly reconnected session.
             self._pending_tool_calls.clear()
             self.tool_outputs_waiting = 0
             self.responding = False
@@ -140,7 +137,7 @@ class RealtimeSession:
             self.on_event("speaking", None)
         elif t == "response.function_call_arguments.done":
             self._pending_tool_calls.add(ev["call_id"])
-            task = asyncio.create_task(self._run_tool(ev["call_id"], ev["name"], ev.get("arguments", "{}")))
+            task = asyncio.create_task(self._run_tool(ev["call_id"], ev["name"], ev.get("arguments", "{}"), self.ws))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         elif t == "response.done":
@@ -150,9 +147,13 @@ class RealtimeSession:
         elif t == "error":
             log.warning("realtime error: %s", ev.get("error"))
 
-    async def _run_tool(self, call_id: str, name: str, arguments: str) -> None:
+    async def _run_tool(self, call_id: str, name: str, arguments: str, ws) -> None:
+        """ws is the session that asked: its answer must not reach a later one."""
         try:
             result = await self.tools.call(name, arguments)
+            if self.ws is not ws:
+                log.info("tool %s finished after its voice session closed; result dropped", name)
+                return
             await self.send({"type": "conversation.item.create", "item": {
                 "type": "function_call_output", "call_id": call_id, "output": json.dumps(result)}})
             self.tool_outputs_waiting += 1
