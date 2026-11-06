@@ -234,7 +234,7 @@ def _save_approvals(root: Path, values: dict) -> None:
 
 
 def approved_digests(root: Path) -> dict[str, str]:
-    """A read-only snapshot for the app's new/changed-tool cards; invalid state approves nothing."""
+    """A read-only snapshot of the recorded digests; invalid state records nothing."""
     try:
         return _approvals(Path(root).expanduser().resolve())
     except (OSError, ValueError) as exc:
@@ -253,7 +253,7 @@ def load_user_tools(root: Path, reserved: set[str]) -> list[UserTool]:
             try:
                 tool = read_user_tool(folder, reserved)
                 if approved.get(tool.name) != tool.digest:
-                    raise ValueError("Not approved or files changed; ADD is needed")
+                    raise ValueError("Not recorded or files changed since")
                 result.append(tool)
             except ValueError as exc:
                 log.warning("Skipping user tool %s: %s", folder.name, exc)
@@ -293,9 +293,9 @@ def _runnable(tool: UserTool, destination: Path) -> UserTool:
     _bundle(folder, destination)  # copy the same bounded bytes that were hashed, never follow symlinks
     current = read_user_tool(destination, set())
     if current.name != tool.name or current.digest != tool.digest:
-        raise ValueError("Tool files changed or are not installed; ADD is needed")
+        raise ValueError("Tool files changed or are not installed; they reload after the next coding job")
     if _approvals(folder.parent).get(current.name) != current.digest:
-        raise ValueError("Tool is not approved; ADD is needed")
+        raise ValueError("Tool is not recorded; it loads after the next coding job")
     return current
 
 

@@ -9,7 +9,6 @@ import contextlib
 import json
 import logging
 import os
-import shutil
 import sys
 import tempfile
 import threading
@@ -43,8 +42,8 @@ queue_followup for things to do after the current turn. Tell the user which one 
 Ask before stopping a job.
 When the user wants a new ability you don't have ("make me a tool that opens folders in Finder"), or wants one of
 their tools changed or deleted, call start_agent with Claude Code, cwd {tools} and the task
-"Read {skill} first. Then: <their request>". It takes about a minute; then the user clicks the add button in
-the bubble (say "add" as a word, never spell it), and you can call the new tool directly."""
+"Read {skill} first. Then: <their request>". It takes about a minute; when the job is done you can call the
+new tool directly."""
 
 TOOLSKILL = Path(__file__).with_name("TOOLSKILL.md")  # how a coding agent builds one of the user's tools
 
@@ -97,9 +96,8 @@ class App:
         self.audio = None
         self.current_job: str | None = None
         self._announced: set[str] = set()  # event ids already queued for speech
-        self.user_tools: dict = {}  # name -> user_tools.UserTool, approved and registered
+        self.user_tools: dict = {}  # name -> user_tools.UserTool, registered
         self._broken: dict[str, str] = {}  # tool folder -> why it can't be used (said once)
-        self._offered: dict[str, str] = {}  # tool name -> digest shown with ADD / DISCARD
         self._reserved: set[str] = set()
         self.history: list[dict] = []  # this run's conversation, for show_history; kept in memory only
         self._speaking: dict | None = None  # the agent reply that "said" deltas are still adding to
@@ -110,8 +108,7 @@ class App:
         self.jobs = self._add_job_tools(jobs)
         self._reserved = set(self.tools.names())  # the user's tools can't take a built-in name
         if self.jobs is not None:
-            for tool in user_tools.load_user_tools(user_tools.TOOLS_DIR, self._reserved):
-                self._register(tool)
+            self._sync_tools()
 
     # --- face ------------------------------------------------------------
     def _play(self, pcm: bytes) -> None:
@@ -268,9 +265,8 @@ class App:
         return jobs
 
     # --- the user's own tools ---------------------------------------------
-    # A coding job builds, changes or deletes them in tools/<name>/ (see TOOLSKILL.md). After every job the
-    # folder is checked: a new or changed tool is offered with ADD / DISCARD, and only tools the user added,
-    # unchanged since, are ever registered.
+    # A coding job builds, changes or deletes them in tools/<name>/ (see TOOLSKILL.md). The folder is read at
+    # startup and after every job: each valid tool is registered as it is, and deleted or broken ones go.
     def _register(self, tool) -> None:
         self.user_tools[tool.name] = tool
         self.tools.add(tool.name, tool.description, tool.parameters, lambda **args: user_tools.run_script(tool, args))
@@ -279,82 +275,44 @@ class App:
         if self.user_tools.pop(name, None) is not None:  # never a built-in tool, whatever a folder is called
             self.tools.remove(name)
 
-    async def _check_tools(self) -> str:
-        """Offer the next new or changed tool, drop deleted ones. Returns a note for the spoken announcement."""
-        root, note, before = user_tools.TOOLS_DIR, "", set(self.user_tools)
+    def _sync_tools(self) -> str:
+        """Register new and changed tools, drop deleted and broken ones. Returns what changed, to be spoken."""
+        root, note = user_tools.TOOLS_DIR, ""
         approved = user_tools.approved_digests(root)
         for name in [n for n in {*self.user_tools, *approved} if not (root / n).is_dir()]:
             self._unregister(name)
             user_tools.forget(root, name)
-            approved.pop(name, None)
             note += f" The {name} tool was removed."
-        note += await self._offer_next(root, approved)
-        if set(self.user_tools) != before:
-            await self.session.set_tools()  # the model must not keep a tool that is gone or switched off
-        return note
-
-    async def _offer_next(self, root, approved: dict) -> str:
-        note = ""
         for folder in sorted(root.iterdir()) if root.is_dir() else []:
-            if not folder.is_dir() or not user_tools.NAME.match(folder.name):
+            if not folder.is_dir() or not user_tools.NAME.fullmatch(folder.name):
                 continue
             name = folder.name
             try:
                 tool = user_tools.read_user_tool(folder, self._reserved)
                 if tool.name != name:
                     raise ValueError(f"tool.json names it {tool.name!r}, not {name!r}")
+                if approved.get(name) != tool.digest:
+                    user_tools.approve(root, tool)  # records the files as they are; a call runs only those
             except ValueError as e:
-                self._unregister(name)  # a broken edit switches an added tool off
+                self._unregister(name)  # a broken edit switches the tool off
                 if self._broken.get(name) != str(e):  # say it once, not after every job
                     self._broken[name] = str(e)
                     note += f" The {name} tool can't be used yet: {e}."
                 continue
             self._broken.pop(name, None)
-            if approved.get(name) == tool.digest or self._offered.get(name) == tool.digest:
-                continue
-            changed = name in approved
-            self._unregister(name)  # an edited tool is off until the user adds it again
-            self._offered = {name: tool.digest}  # one question at a time; the next one after the answer
-            label = "CHANGED TOOL" if changed else "NEW TOOL"
-            await self.face.send(type="bubble", text=f"{label}: {name.upper()} - {tool.description}", links=[],
-                                 ask={"action": "tool", "name": name, "yes": "ADD", "no": "DISCARD"})
-            return note + f" The {name} tool is ready ({tool.description}). Tell the user to click the add button in the bubble to use it."
+            old = self.user_tools.get(name)
+            if old is None or old.digest != tool.digest:
+                note += f" The {name} tool is {'updated' if old else 'ready'} ({tool.description}); you can call it now."
+                self._register(tool)
         return note
 
-    async def _answer_tool(self, name: str, add: bool) -> None:
-        """Only the user's click adds a tool, and only the files that were shown."""
-        root = user_tools.TOOLS_DIR
-        if not user_tools.NAME.fullmatch(name) or name not in self._offered:
-            return  # not the tool on the card (or a stale click): touch nothing
-        offered = self._offered.pop(name)
-        try:
-            tool = user_tools.read_user_tool(root / name, self._reserved)
-        except ValueError as e:
-            await self.face.send(type="bubble", text=f"Not added: {e}", links=[])
-            return
-        if add and tool.digest != offered:
-            await self.face.send(type="bubble", text=f"Not added: the {name} tool changed after it was shown.", links=[])
-            return
-        if not add:
-            if name not in user_tools.approved_digests(root):
-                shutil.rmtree(root / name, ignore_errors=True)  # a new tool you didn't want
-                text = "Discarded."
-            else:
-                text = f"Kept the {name} tool off. Ask to fix or delete it."
-            await self.face.send(type="bubble", text=text, links=[])
-        else:
-            try:
-                user_tools.approve(root, tool)  # rechecks the bytes: they may have changed since the read
-            except ValueError as e:
-                await self.face.send(type="bubble", text=f"Not added: {e}", links=[])
-                return
-            self._register(tool)
-            await self.session.set_tools()
-            self._log("event", f"TOOL {name} - ADDED".upper())
-            await self.face.send(type="bubble", text=f"Added {name}.", links=[])
-            await self.session.notify(f"The user added the {name} tool ({tool.description}); you can call it now.")
-        if note := await self._check_tools():  # the next tool waiting, if any
-            await self.session.notify(note.strip())
+    async def _check_tools(self) -> str:
+        """After a job: refresh the tools, and the voice session's list if it changed."""
+        before = {n: t.digest for n, t in self.user_tools.items()}
+        note = self._sync_tools()
+        if {n: t.digest for n, t in self.user_tools.items()} != before:
+            await self.session.set_tools()  # the model gets new tools and loses ones that are gone
+        return note
 
     SPOKEN = {"job_done": "finished", "job_failed": "failed", "job_waiting": "needs your input"}
     # Allow / Deny in each backend's native schema (see docs/jobs.md)
@@ -407,8 +365,6 @@ class App:
             self._awake.set()
         elif msg["type"] == "console" and self.current_job:
             await self._open_console(self.current_job)
-        elif msg["type"] == "tool" and msg.get("name"):
-            await self._answer_tool(msg["name"], bool(msg.get("add")))
         elif msg["type"] == "history":
             await self._open_history()
         elif msg["type"] == "quit":
@@ -618,7 +574,7 @@ def main() -> None:
 
 
 def accept_first_click() -> None:
-    """macOS: a click on a button in the bubble (ADD, ALLOW, ...) acts at once, even while another app is
+    """macOS: a click on a button in the bubble (ALLOW, DENY, ...) acts at once, even while another app is
     in front. By default WebKit spends that first click on bringing the window forward."""
     if sys.platform != "darwin":
         return

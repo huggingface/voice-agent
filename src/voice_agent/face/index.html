@@ -256,13 +256,12 @@
         a.onclick = () => send({ type: 'open', url: l.url }); btns.append(a)
       }
       if (ask) pendingAsk = ask
-      // a permission request gets Allow / Deny; the quit and new-tool questions name their own buttons
+      // a permission request gets Allow / Deny; the quit question names its own buttons
       const labels = pendingAsk && pendingAsk.yes ? [pendingAsk.yes, pendingAsk.no] : ['ALLOW', 'DENY']
       if (pendingAsk) for (const [label, allow] of [[labels[0], true], [labels[1], false]]) {
         const btn = document.createElement('button'); btn.className = 'pbtn' + (allow ? ' dark' : ''); btn.textContent = label
         btn.onclick = () => {
           if (pendingAsk.action === 'quit') { if (allow) send({ type: 'quit', confirm: true }) }
-          else if (pendingAsk.action === 'tool') send({ type: 'tool', name: pendingAsk.name, add: allow })
           else send({ type: 'answer', job_id: pendingAsk.job_id, request_id: pendingAsk.request_id, allow })
           pendingAsk = null; btns.innerHTML = ''; hideAgentLater()
         }

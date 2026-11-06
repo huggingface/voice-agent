@@ -38,7 +38,7 @@ The folder name is the tool's name: lowercase letters, digits and `_`, starting 
 ```
 
 - `name` must equal the folder name.
-- `description` is one short line, shown to the user when they add the tool.
+- `description` is one short line; the voice model reads it to decide when to call the tool.
 - `parameters` is a JSON Schema object. Keep the arguments few and simple; the voice model fills them in.
 - `run` is the command to start, relative to the tool's folder.
 
@@ -76,6 +76,6 @@ Check that it prints one JSON object and exits 0, and that a bad argument gives 
 
 ## When you are done
 
-Say in one sentence what the tool does. The user is then asked to click the add button; until they do,
-the tool is not used. Changing a tool later works the same way: edit its files, test again, and the
-user is asked to add the changed version. To delete a tool, remove its folder.
+Say in one sentence what the tool does. When your job ends, the app loads the tool and the voice agent
+can call it. Changing a tool later works the same way: edit its files and test again; the changed version
+loads when the job ends. To delete a tool, remove its folder.

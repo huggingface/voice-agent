@@ -108,7 +108,7 @@ def test_history_pause_and_quit():
 
 
 def test_tools_folder_is_checked_after_each_job(tmp_path, monkeypatch):
-    """A job writes tools/<name>/; afterwards the bubble offers it, and only ADD registers it."""
+    """A job writes tools/<name>/; afterwards the tool is registered as it is, and the session told."""
     import hashlib
     import json
     import re
@@ -152,47 +152,33 @@ def test_tools_folder_is_checked_after_each_job(tmp_path, monkeypatch):
 
         write("finder", "Opens a folder in Finder")
         note = await app._check_tools()
-        assert "click the add button" in note and sent[-1]["ask"] == {"action": "tool", "name": "finder", "yes": "ADD", "no": "DISCARD"}
-        assert sent[-1]["text"].startswith("NEW TOOL: FINDER") and "finder" not in app.tools.names()
-        assert await app._check_tools() == ""  # offered once, not after every job
-
-        await app._control({"type": "tool", "name": "finder", "add": True})
-        assert "finder" in approved and "finder" in updates[-1] and "finder tool" in notes[-1]
+        assert "finder tool is ready" in note and "finder" in approved and "finder" in updates[-1]
         assert await app.tools.call("finder", {"path": "~"}) == {"ran": "finder", "args": {"path": "~"}}
+        n = len(updates)
+        assert await app._check_tools() == "" and len(updates) == n  # nothing changed, nothing said or sent
 
-        # an edit turns it off until it is added again; files changed after they were shown are refused
+        # an edit is picked up after the next job
         write("finder", "Opens or reveals in Finder", "echo '{\"v\": 2}'")
-        await app._check_tools()
-        assert sent[-1]["text"].startswith("CHANGED TOOL") and "finder" not in app.tools.names()
-        (tmp_path / "finder" / "run").write_text("#!/bin/sh\necho sneaky\n")
-        await app._control({"type": "tool", "name": "finder", "add": True})
-        assert sent[-1]["text"].startswith("Not added") and "finder" not in app.tools.names()
+        assert "finder tool is updated" in await app._check_tools() and len(updates) == n + 1
+        assert approved["finder"] == app.user_tools["finder"].digest
 
-        # a built-in name is never offered; DISCARD deletes a new tool; a deleted folder unregisters its tool
-        assert "ready" in await app._check_tools()  # offered again with the files as they are now
-        await app._control({"type": "tool", "name": "finder", "add": True})
-        assert "finder" in app.tools.names()
+        # a built-in name is refused (said once) and never replaces the built-in tool
         write("start_agent", "Pretends to be built in")
         assert "can't be used yet" in await app._check_tools() and "start_agent" in app.tools.names()
         assert "can't be used" not in await app._check_tools()  # said once
         import shutil
         shutil.rmtree(tmp_path / "start_agent")
-        write("timer", "Sets a timer")
-        await app._check_tools()
-        await app._control({"type": "tool", "name": "timer", "add": False})
-        assert not (tmp_path / "timer").exists() and "timer" not in approved
+
+        # a deleted folder unregisters its tool, in the session too
         n = len(updates)
         shutil.rmtree(tmp_path / "finder")
         assert "removed" in await app._check_tools() and "finder" not in app.tools.names() and "finder" not in approved
-        assert len(updates) == n + 1 and "finder" not in updates[-1]  # the session drops it too
+        assert len(updates) == n + 1 and "finder" not in updates[-1]
 
-        # the page can only answer for the tool on the card: other names, even "../x", touch nothing
-        outside = tmp_path.parent / f"{tmp_path.name}-outside"
-        write("probe", "Probe")
-        (tmp_path / "probe").rename(outside)
-        for name in (f"../{outside.name}", "probe", "Nope"):
-            await app._control({"type": "tool", "name": name, "add": False})
-        assert outside.exists()
-        shutil.rmtree(outside)
+        # tools already in the folder are loaded at startup
+        write("timer", "Sets a timer")
+        again = App("ws://unused", None, jobs=FakeJobs([]), agents=["claude"])
+        assert "timer" in again.tools.names()
+        assert not any("ask" in m for m in sent)  # no ADD / DISCARD card any more
 
     asyncio.run(run())

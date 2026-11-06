@@ -20,7 +20,6 @@ Messages from the page:
   {"type": "quit", "confirm": bool}                       quit; confirm once the user agreed to stop running jobs
   {"type": "console"}                                     SHOW TERMINAL in the menu: open the current job's console
   {"type": "history"}                                     SHOW HISTORY in the menu: open the conversation window
-  {"type": "tool", "name": "...", "add": bool}           ADD / DISCARD on a newly built tool
 POST /upload?name=<file>  (body = the file) stores a dropped file when the page runs in a plain browser
 GET /console?job=<id>     a read-only console for one job; it polls
 GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool", "delivery"?}],
@@ -109,7 +108,7 @@ class FaceServer:
                     await self.on_user(str(msg.get("text", "")), [str(p) for p in msg.get("paths", [])])
                 elif msg.get("type") == "forget" and self.on_forget and msg.get("path"):
                     await self.on_forget(str(msg["path"]))
-                elif msg.get("type") in ("pause", "resume", "quit", "console", "history", "tool") and self.on_control:
+                elif msg.get("type") in ("pause", "resume", "quit", "console", "history") and self.on_control:
                     await self.on_control(msg)
         self.clients.discard(ws)
         return ws
