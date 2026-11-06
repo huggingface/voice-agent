@@ -76,6 +76,6 @@ Check that it prints one JSON object and exits 0, and that a bad argument gives 
 
 ## When you are done
 
-Say in one sentence what the tool does. The user is then asked to click **ADD**; until they do,
+Say in one sentence what the tool does. The user is then asked to click the add button; until they do,
 the tool is not used. Changing a tool later works the same way: edit its files, test again, and the
 user is asked to add the changed version. To delete a tool, remove its folder.

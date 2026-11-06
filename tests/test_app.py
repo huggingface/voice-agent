@@ -152,7 +152,7 @@ def test_tools_folder_is_checked_after_each_job(tmp_path, monkeypatch):
 
         write("finder", "Opens a folder in Finder")
         note = await app._check_tools()
-        assert "click ADD" in note and sent[-1]["ask"] == {"action": "tool", "name": "finder", "yes": "ADD", "no": "DISCARD"}
+        assert "click the add button" in note and sent[-1]["ask"] == {"action": "tool", "name": "finder", "yes": "ADD", "no": "DISCARD"}
         assert sent[-1]["text"].startswith("NEW TOOL: FINDER") and "finder" not in app.tools.names()
         assert await app._check_tools() == ""  # offered once, not after every job
 

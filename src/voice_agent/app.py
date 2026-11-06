@@ -43,8 +43,8 @@ queue_followup for things to do after the current turn. Tell the user which one 
 Ask before stopping a job.
 When the user wants a new ability you don't have ("make me a tool that opens folders in Finder"), or wants one of
 their tools changed or deleted, call start_agent with Claude Code, cwd {tools} and the task
-"Read {skill} first. Then: <their request>". It takes about a minute; then the user clicks ADD in the bubble,
-and you can call the new tool directly."""
+"Read {skill} first. Then: <their request>". It takes about a minute; then the user clicks the add button in
+the bubble (say "add" as a word, never spell it), and you can call the new tool directly."""
 
 TOOLSKILL = Path(__file__).with_name("TOOLSKILL.md")  # how a coding agent builds one of the user's tools
 
@@ -318,7 +318,7 @@ class App:
             label = "CHANGED TOOL" if changed else "NEW TOOL"
             await self.face.send(type="bubble", text=f"{label}: {name.upper()} - {tool.description}", links=[],
                                  ask={"action": "tool", "name": name, "yes": "ADD", "no": "DISCARD"})
-            return note + f" The {name} tool is ready ({tool.description}). Tell the user to click ADD in the bubble to use it."
+            return note + f" The {name} tool is ready ({tool.description}). Tell the user to click the add button in the bubble to use it."
         return note
 
     async def _answer_tool(self, name: str, add: bool) -> None:
@@ -613,7 +613,23 @@ def main() -> None:
         api.focus_window()
 
     window.events.loaded += on_loaded
+    accept_first_click()
     webview.start()
+
+
+def accept_first_click() -> None:
+    """macOS: a click on a button in the bubble (ADD, ALLOW, ...) acts at once, even while another app is
+    in front. By default WebKit spends that first click on bringing the window forward."""
+    if sys.platform != "darwin":
+        return
+    import objc
+    from webview.platforms.cocoa import BrowserView
+
+    def acceptsFirstMouse_(self, event):
+        return True
+
+    objc.classAddMethods(BrowserView.WebKitHost, [
+        objc.selector(acceptsFirstMouse_, selector=b"acceptsFirstMouse:", signature=b"Z@:@")])
 
 
 class WindowApi:
