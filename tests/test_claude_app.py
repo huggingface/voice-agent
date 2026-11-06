@@ -389,3 +389,62 @@ def test_late_receipt_on_the_same_connection_is_not_dropped(tmp_path):
         path.unlink()
         directory.rmdir()
     asyncio.run(run())
+
+
+def test_receipt_inbox_closes_while_peer_keeps_connection_open(tmp_path):
+    async def run():
+        with tempfile.TemporaryDirectory(prefix="voice-peer-close-", dir="/tmp") as directory:
+            inbox = PeerInbox(tmp_path)
+            path = inbox.path = Path(directory) / "reply.sock"
+            inbox.expected_from = "uds:/tmp/target.sock"
+            inbox.server = await asyncio.start_unix_server(inbox._receive, path=str(path))
+            inbox._inode = path.stat().st_ino
+            reader, peer = await asyncio.open_unix_connection(str(path))
+            try:
+                peer.write((json.dumps({"type": "control", "action": "peer_message_status", "status": "held",
+                            "orig_msg_id": inbox.message_id, "from": inbox.expected_from}) + "\n").encode())
+                await peer.drain()
+                assert await asyncio.wait_for(inbox.receipts.get(), 1) == "held"
+                # The peer deliberately remains open. Local shutdown must
+                # terminate the connection rather than wait for the peer.
+                await asyncio.wait_for(inbox.close(), 1)
+                assert await asyncio.wait_for(reader.read(), 1) == b""
+                assert inbox.server is None and not path.exists()
+                await inbox.close()  # Repeated backend cleanup is harmless.
+            finally:
+                peer.close()
+                await peer.wait_closed()
+                await inbox.close()
+    asyncio.run(run())
+
+
+def test_receipt_handler_starting_during_shutdown_closes_its_connection(tmp_path):
+    async def run():
+        with tempfile.TemporaryDirectory(prefix="voice-peer-close-", dir="/tmp") as directory:
+            accepted, dispatch = asyncio.Event(), asyncio.Event()
+            inbox = PeerInbox(tmp_path)
+            path = inbox.path = Path(directory) / "reply.sock"
+
+            async def delayed_receive(reader, writer):
+                accepted.set()
+                await dispatch.wait()
+                await inbox._receive(reader, writer)
+
+            inbox.server = await asyncio.start_unix_server(delayed_receive, path=str(path))
+            inbox._inode = path.stat().st_ino
+            reader, peer = await asyncio.open_unix_connection(str(path))
+            await asyncio.wait_for(accepted.wait(), 1)
+            closing = asyncio.create_task(inbox.close())
+            try:
+                await asyncio.sleep(0)  # Shutdown begins before the accepted handler runs.
+                dispatch.set()
+                await asyncio.wait_for(closing, 1)
+                assert await asyncio.wait_for(reader.read(), 1) == b""
+                assert not path.exists()
+            finally:
+                dispatch.set()
+                peer.close()
+                await peer.wait_closed()
+                await asyncio.gather(closing, return_exceptions=True)
+                await inbox.close()
+    asyncio.run(run())

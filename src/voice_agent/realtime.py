@@ -73,7 +73,7 @@ class RealtimeSession:
             # Tool calls keep running: cancelling start_agent or continue_*_chat halfway (Pause closes the
             # socket) could half-send an instruction. A result that comes back after this session has
             # closed is dropped in _run_tool, so it never posts into a newly reconnected session.
-            self._pending_tool_calls.clear()
+            self._pending_tool_calls = set()
             self.tool_outputs_waiting = 0
             self.responding = False
 
@@ -137,7 +137,8 @@ class RealtimeSession:
             self.on_event("speaking", None)
         elif t == "response.function_call_arguments.done":
             self._pending_tool_calls.add(ev["call_id"])
-            task = asyncio.create_task(self._run_tool(ev["call_id"], ev["name"], ev.get("arguments", "{}"), self.ws))
+            task = asyncio.create_task(self._run_tool(ev["call_id"], ev["name"], ev.get("arguments", "{}"),
+                                                      self.ws, self._pending_tool_calls))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         elif t == "response.done":
@@ -147,18 +148,22 @@ class RealtimeSession:
         elif t == "error":
             log.warning("realtime error: %s", ev.get("error"))
 
-    async def _run_tool(self, call_id: str, name: str, arguments: str, ws) -> None:
-        """ws is the session that asked: its answer must not reach a later one."""
+    async def _run_tool(self, call_id: str, name: str, arguments: str, ws, pending_calls: set[str]) -> None:
+        """The socket and pending-call set belong to the requesting session."""
         try:
             result = await self.tools.call(name, arguments)
-            if self.ws is not ws:
+            if self.ws is not ws or ws is None or ws.closed:
                 log.info("tool %s finished after its voice session closed; result dropped", name)
                 return
             await self.send({"type": "conversation.item.create", "item": {
                 "type": "function_call_output", "call_id": call_id, "output": json.dumps(result)}})
+            # A socket send can yield while run() disconnects and reconnects.
+            # Only the session that received this output may count or flush it.
+            if self.ws is not ws or ws.closed:
+                return
             self.tool_outputs_waiting += 1
         finally:
-            self._pending_tool_calls.discard(call_id)
+            pending_calls.discard(call_id)
         await self._flush()
 
     async def _flush(self) -> None:

@@ -35,6 +35,7 @@ class PeerInbox:
         self.receipts = asyncio.Queue()
         self.message_id = "cc-msg-" + uuid.uuid4().hex
         self.clients = set()
+        self._closing = False
 
     async def send(self, peer, text, priority="next"):
         socket = Path(peer["messagingSocketPath"])
@@ -86,6 +87,8 @@ class PeerInbox:
     async def _receive(self, reader, writer):
         self.clients.add(writer)
         try:
+            if self._closing:
+                return  # An accepted connection's handler may start during shutdown.
             # No time limit: a "held" receipt can be followed on the same connection, minutes later, by
             # "delivered" or "denied". close() ends the connection when the job is done.
             while line := await reader.readline():
@@ -101,12 +104,18 @@ class PeerInbox:
             writer.close()
 
     async def close(self):
+        self._closing = True
         if self.server:
             self.server.close()
+        clients = list(self.clients)
+        for writer in clients:
+            writer.close()
+        # wait_closed() can wait for every active connection. Close those
+        # connections first, including peers holding a receipt stream open.
+        await asyncio.gather(*(writer.wait_closed() for writer in clients), return_exceptions=True)
+        if self.server:
             await self.server.wait_closed()
             self.server = None
-        for writer in list(self.clients):
-            writer.close()
         if self.path:
             with contextlib.suppress(FileNotFoundError):
                 if self.path.lstat().st_ino == getattr(self, "_inode", None):

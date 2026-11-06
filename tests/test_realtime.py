@@ -4,6 +4,7 @@ import asyncio
 import json
 
 from aiohttp import web
+import pytest
 
 from voice_agent.realtime import RealtimeSession
 from voice_agent.tools import Tools
@@ -138,5 +139,60 @@ def test_tool_call_survives_a_closed_session_and_its_result_is_dropped():
         assert started == ["build it"]
         assert not any(e.get("item", {}).get("type") == "function_call_output" for e in old.sent + new.sent)
         assert session.tool_outputs_waiting == 0 and not session._pending_tool_calls
+
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
+@pytest.mark.parametrize("new_call_pending", [False, True])
+def test_reconnect_during_output_send_keeps_new_session_state(new_call_pending):
+    async def run():
+        sending, finish_send, finish_new_call = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        class Socket:
+            closed = False
+
+            def __init__(self, slow=False):
+                self.slow, self.sent = slow, []
+
+            async def send_str(self, data):
+                self.sent.append(json.loads(data))
+                if self.slow:
+                    sending.set()
+                    await finish_send.wait()
+
+        async def lookup():
+            await finish_new_call.wait()
+            return {"period": "today"}
+
+        tools = Tools()
+        tools.add("display", "show", {}, lambda: {"shown": True})
+        tools.add("lookup", "read work", {}, lookup)
+        session = RealtimeSession("ws://unused", None, tools, "brief", lambda b: None)
+        session.ws = Socket(slow=True)
+        await session.handle({"type": "response.function_call_arguments.done", "call_id": "c1",
+                              "name": "display", "arguments": "{}"})
+        old_task = next(iter(session._tasks))
+        await sending.wait()
+        # run() gives the next session a fresh pending-call set. Reconnect
+        # while its tool output is still waiting for the old socket to drain.
+        session._pending_tool_calls = set()
+        session.ws = new = Socket()
+        if new_call_pending:
+            # Call IDs belong to their own conversation; a new session may
+            # reuse one while its tool is still running.
+            await session.handle({"type": "response.function_call_arguments.done", "call_id": "c1",
+                                  "name": "lookup", "arguments": "{}"})
+        try:
+            finish_send.set()
+            await old_task
+            assert new.sent == []
+            assert session.tool_outputs_waiting == 0 and not session.responding
+            assert session._pending_tool_calls == ({"c1"} if new_call_pending else set())
+        finally:
+            finish_new_call.set()
+            await asyncio.gather(*list(session._tasks))
+        if new_call_pending:
+            assert new.sent[0]["item"]["output"] == '{"period": "today"}'
+            assert new.sent[-1]["type"] == "response.create"
 
     asyncio.run(asyncio.wait_for(run(), 2))
