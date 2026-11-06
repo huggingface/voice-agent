@@ -17,6 +17,7 @@ import signal
 import stat
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -57,6 +58,7 @@ class Tools:
         tool = self._tools.get(name)
         if tool is None:
             return {"error": f"unknown tool {name!r}"}
+        started = time.perf_counter()
         try:
             args: dict[str, Any] = json.loads(arguments or "{}") if isinstance(arguments, str) else arguments
             result = tool.handler(**args)
@@ -64,6 +66,8 @@ class Tools:
         except Exception as e:  # the model should hear about failures, not crash the loop
             log.exception("tool %s failed", name)
             return {"error": f"{type(e).__name__}: {e}"}
+        finally:
+            log.info("tool_timing tool=%s duration_ms=%.1f", name, (time.perf_counter() - started) * 1000)
 
 
 TOOLS_DIR = Path("~/.local/share/voice-agent/tools").expanduser()

@@ -1,5 +1,55 @@
 # Coding jobs
 
+## Claude Desktop Code mode
+
+`voice-agent --claude-app` replaces the Claude CLI backend with `ClaudeAppBackend` and adds
+`list_claude_chats`, `read_claude_chat`, `open_claude_chat` and `continue_claude_chat`.
+It can be combined with `--codex-app`; the generic briefing tool then accepts `agent` (`claude`,
+`codex` or `all`, the default). Each source retains its own cache and read-only history reader.
+An unavailable source does not discard the other source's briefing, and errors remain visible.
+
+`ClaudeDesktopStore` reads local Code metadata under
+`~/Library/Application Support/Claude/claude-code-sessions/` and joins its `local_…` desktop IDs
+to `cliSessionId` transcript UUIDs in `$CLAUDE_CONFIG_DIR/projects/` (default `~/.claude`). It
+does not add CLI-only sessions to the desktop list. Listings are globally sorted by
+`lastActivityAt`, default 20/max 80 with pagination and optional text/archive filters.
+Transcript reads follow `parentUuid` on the current branch, paginate by turns, and expose public
+user/assistant text and links. Reasoning, tool payloads, API request blobs and abandoned branches
+are excluded. Peer-origin messages retain that attribution even when Claude marks them `isMeta`.
+Live status comes from a same-user native registry entry matching both the desktop and CLI IDs;
+missing/unsupported state is not inferred to be idle. History reads never open or resume a chat.
+
+Continuation opens the exact `claude://code/continue?session=local_…` chat and waits for its
+native inbox. It never resumes a desktop chat in a parallel CLI. The adapter waits behind
+pre-existing work, validates PID start time and inbox/key ownership/permissions, authenticates
+with the native **peer** capability, and identifies itself as Voice agent in default permission
+mode. It does not use child credentials, bypass mode, unauthenticated delivery or automatic approval.
+Native held/denied/expired receipts are correlated to their message ID. A unique request marker
+in the public transcript confirms acceptance before `job_input` is emitted. Completion requires
+a subsequent final assistant reply and idle registry state. Ambiguous/unconfirmed sends fail with
+instructions to inspect the chat; they are never retried in a new chat. Cancelling a waiting voice
+job only disconnects it; it does not interrupt the pre-existing desktop turn.
+
+New tasks use `claude://code/new?folder=…&prompt=…`, which prefills rather than sends. The backend
+emits `job_waiting` and asks the user to click Send. It binds only a newly created desktop session
+in that folder whose first prompt exactly matches the task; multiple matches fail rather than
+guess. It then monitors that session and preserves its desktop ID for later follow-ups. Oversized
+prompts fail rather than being silently truncated by the desktop link. Permissions/questions,
+live steering and stopping require Claude's own UI; voice stopping reports that limitation.
+Quitting voice detaches monitoring and does not stop or close Claude Desktop.
+
+These are private, version-dependent formats, verified against Claude Desktop 4.16336.0 / Code
+2.1.317. Offline tests cover history/privacy, branching/pagination, routing between both apps,
+peer authentication/receipts, correlated completion, new-chat Send handoff and cancellation before
+delivery. A disposable native Code session received a peer message and completed a reply in the
+live transport check. A second native check exercised the backend's queue, transcript receipt
+confirmation and final reply monitoring. The locked Mac prevented testing the desktop click-through
+itself. Reading 20 desktop records and inspecting 18 recent chats took about 0.51 seconds locally,
+excluding GitHub verification and voice generation.
+
+References: [desktop links](https://code.claude.com/docs/en/desktop),
+[native messaging](https://code.claude.com/docs/en/cross-session-messaging).
+
 `voice_agent.jobs` runs local coding agents alongside the voice session. The
 desktop controller owns one `JobManager` on its asyncio loop. Root package setup,
 the voice client and the desktop UI are separate changes.
@@ -28,6 +78,57 @@ The adapters use Claude Agent SDK, Codex app-server over stdio, a loopback
 OpenCode HTTP/SSE server, and Hermes ACP (`hermes acp`) over stdio. Runtime Python dependencies are `claude-agent-sdk` and
 `httpx` (imported only for the backend that needs them). The manager itself and
 its fake-backend checks use the standard library. Python 3.11 or later is needed.
+
+With `--codex-app`, `App` substitutes `CodexAppBackend` for the Codex adapter. It creates an empty
+persisted chat and follows the desktop owner's local IPC stream for all model turns. Its separate
+job root is `~/.local/share/voice-agent/codex-app/`.
+
+The desktop-mode voice tools also expose `get_work_briefing`, `list_codex_chats`, `read_codex_chat`,
+`inspect_pull_request` and `open_codex_chat`. These are implemented in `work_context.py`, separately
+from job control. The history reader uses only `thread/list`, `thread/read` and `thread/turns/list`
+on a short-lived app-server connection; it never resumes a conversation. It reads paginated public
+messages with `itemsView: summary`, excludes reasoning and tool payloads, and retains source turn
+and item IDs plus result links. Briefings bound scanning and reading, report incomplete coverage
+and read failures, and deduplicate actions referring to the same PR.
+
+The optional desktop snapshot probe only discovers and follows an existing chat owner, then
+disconnects. Saved `notLoaded` or `interrupted` state is not proof that a desktop chat stopped.
+Current PR evidence comes from read-only `gh pr view --json`; failed verification is explicit.
+Chat/PR prose is untrusted source material, not voice-agent instructions. Opening a link is a
+separate tool action; none of these tools sends a chat message, grants permission or merges a PR.
+
+`open_codex_chat` selects its chat as the conversational work target. `continue_codex_chat` is a
+separate, user-instructed write operation: it uses `JobManager.continue_session` to attach to or
+reuse a job with the exact native session ID and working folder. It queues work behind an already
+running desktop turn, observes completion through the normal job events, and never creates a chat.
+Cancelling that queued instruction does not interrupt a pre-existing desktop turn that voice did
+not start. If that turn fails/stops before delivery, the instruction is reported as unsent.
+
+In desktop mode, `start_agent` also continues the selected Codex chat by default as a safeguard
+against a mistaken voice-model tool choice. `new_chat: true` is reserved for explicitly separate
+work. The app serializes chat selection and instruction routing so parallel open/send calls cannot
+accidentally use the previous selection. Read-only history lookups do not change selection.
+
+Briefings reuse `thread/list` metadata instead of re-reading every thread header. Saved-history
+pages and live snapshots use independent transports and overlap; eight chats may be inspected at
+once. The briefing-only live probe has a 350 ms budget, while a direct chat read keeps its normal
+two-second budget. Missing live state remains `saved_history_only`. GitHub checks run at most six
+at a time. Source coverage is unchanged by the latency optimization; shorter evidence excerpts and
+compact PR summaries keep the first voice response small, with full details available on demand.
+
+`WorkContext` shares identical in-flight briefing requests and caches successful briefings for five
+seconds, retaining at most eight entries. Copies isolate callers from shared cached data. New work
+invalidates prior results, and incomplete verification/errors are not cached. Cancelling one waiter
+does not cancel another; cancelling the last waiter closes the lookup. Direct reads/PR inspections
+are not cached. `scripts/benchmark_review.py` records history, live-probe, GitHub, tool and audio
+latencies. Its voice scenario blocks job creation, messages and UI actions; the first response is
+timed from a text question sent to an already connected voice session.
+
+The voice instructions require a short spoken acknowledgement in the same response that calls
+`get_work_briefing`, before its results are available. This uses the normal voice stream, without
+an extra model round trip while tool outputs are pending. The tool immediately shows a checking
+message in the mascot and replaces it with results or a failure message. The voice timing script
+distinguishes first audio (which may be the acknowledgement) from answer audio after tool results.
 
 `installed_agents()` returns registered agents whose executables are found, including
 Claude’s bundled SDK CLI and its standard install locations. It never launches a

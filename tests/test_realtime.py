@@ -65,3 +65,44 @@ def test_tool_call_and_notify():
     note = [e for e in got if e["type"] == "conversation.item.create"][1]
     assert "claude job 1 finished" in note["item"]["content"][0]["text"]
     assert types.count("response.create") == 2
+
+
+def test_parallel_lookups_finish_before_requesting_speech():
+    async def run():
+        gates = {name: asyncio.Event() for name in ("night", "today")}
+        sent = []
+
+        class Socket:
+            closed = False
+
+            async def send_str(self, data):
+                sent.append(json.loads(data))
+
+        async def lookup(period):
+            await gates[period].wait()
+            return {"period": period}
+
+        tools = Tools()
+        tools.add("briefing", "read work", {"type": "object"}, lookup)
+        session = RealtimeSession("ws://unused", None, tools, "brief", lambda b: None)
+        session.ws = Socket()
+        await session.handle({"type": "response.created"})
+        for call_id in gates:
+            await session.handle({"type": "response.function_call_arguments.done", "call_id": call_id,
+                                  "name": "briefing", "arguments": json.dumps({"period": call_id})})
+        await session.handle({"type": "response.done"})
+        await session.notify("A job finished")
+        gates["night"].set()
+        # Give the first tool enough time to send its output.
+        while not sent:
+            await asyncio.sleep(0)
+        assert sent[0]["item"]["call_id"] == "night"
+        assert not any(e["type"] == "response.create" for e in sent)
+        gates["today"].set()
+        await asyncio.gather(*list(session._tasks))
+        assert [e["item"]["call_id"] for e in sent if e.get("item", {}).get("type") == "function_call_output"] == ["night", "today"]
+        assert sent[-1]["type"] == "response.create"
+        assert sum(e["type"] == "response.create" for e in sent) == 1
+        assert not session._pending_tool_calls
+
+    asyncio.run(asyncio.wait_for(run(), 2))

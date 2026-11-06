@@ -1,0 +1,70 @@
+{
+  "measurement_date_local": "2026-11-05",
+  "prompt": "Review my recent Codex work on speech-to-speech. What needs my attention?",
+  "method": "One fresh voice session per version; text question to first response audio, no microphone or speaker. Source lookups read real local chats and GitHub. All write/UI actions blocked.",
+  "scope": "Observed timings for this prompt and machine, not a latency guarantee. Full response duration also depends on answer length.",
+  "before": {
+    "voice_connection_seconds": 0.765,
+    "first_response_audio_seconds": 14.28,
+    "review_lookup_seconds": 9.401,
+    "response_complete_seconds": 20.918,
+    "tool_payload_bytes": 39936,
+    "chats_read": 18,
+    "items_returned": 6,
+    "verified_prs_returned": 1,
+    "blocked_action_requests": [],
+    "tool_only_runs": [
+      {
+        "duration_s": 8.75,
+        "payload_bytes": 39936,
+        "chats_read": 18,
+        "items": 6,
+        "prs_verified": 1,
+        "errors": 0
+      },
+      {
+        "duration_s": 8.987,
+        "payload_bytes": 39936,
+        "chats_read": 18,
+        "items": 6,
+        "prs_verified": 1,
+        "errors": 0
+      }
+    ]
+  },
+  "after": {
+    "voice_connection_seconds": 0.711,
+    "first_response_audio_seconds": 6.788,
+    "review_lookup_seconds": 2.554,
+    "response_complete_seconds": 15.354,
+    "tool_payload_bytes": 20890,
+    "chats_read": 18,
+    "items_returned": 6,
+    "verified_prs_returned": 1,
+    "blocked_action_requests": [],
+    "tool_only_runs": [
+      {
+        "duration_s": 2.715,
+        "payload_bytes": 20869,
+        "chats_read": 18,
+        "items": 6,
+        "prs_verified": 1,
+        "errors": 0
+      },
+      {
+        "duration_s": 0.001,
+        "payload_bytes": 20869,
+        "chats_read": 18,
+        "items": 6,
+        "prs_verified": 1,
+        "errors": 0
+      }
+    ]
+  },
+  "reduction_percent": {
+    "first_response_audio_seconds": 52.5,
+    "review_lookup_seconds": 72.8,
+    "tool_payload_bytes": 47.7
+  },
+  "reproduce": "uv run --frozen python scripts/benchmark_review.py --voice --output /tmp/review-timing.json"
+}

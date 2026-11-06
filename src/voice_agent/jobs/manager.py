@@ -63,6 +63,7 @@ class JobManager:
         self._redirecting: dict[str, str] = {}
         self._sent: dict[str, asyncio.Future] = {}
         self._delivery_modes: dict[str, str] = {}
+        self._session_lock = asyncio.Lock()
         state = self.root / "jobs.json"
         if state.exists():
             data = json.loads(state.read_text())
@@ -119,7 +120,8 @@ class JobManager:
         self._pending = {key: event for key, event in self._pending.items()
                          if event["job_id"] != job_id}
 
-    async def start_agent(self, agent: str, task: str, cwd: str | None = None) -> dict:
+    async def start_agent(self, agent: str, task: str, cwd: str | None = None, *,
+                          session_id: str | None = None) -> dict:
         if self._closed:
             raise RuntimeError("The job manager is closed")
         if agent not in self._factories:
@@ -132,13 +134,30 @@ class JobManager:
         workspace = Path(cwd).expanduser().resolve() if cwd else self.root / "workspaces" / job_id
         workspace.mkdir(parents=True, exist_ok=True)
         input_id = uuid.uuid4().hex
-        job = Job(job_id, agent, str(workspace), task, queued=[task], queued_ids=[input_id])
+        job = Job(job_id, agent, str(workspace), task, session_id=session_id,
+                  queued=[task], queued_ids=[input_id])
         self._jobs[job_id] = job
         self._locks[job_id] = asyncio.Lock()
         self._event(job, "job_started", f"Starting {agent}")
         self._input(job, task, input_id, "starting")
         self._tasks[job_id] = asyncio.create_task(self._work(job), name=f"job-{job_id}")
         return asdict(job)
+
+    async def continue_session(self, agent: str, task: str, session_id: str, cwd: str) -> dict:
+        """Queue user-authorized work in an existing native chat, reusing its job."""
+        if not session_id or not cwd:
+            raise ValueError("An existing session and its working folder are required")
+        if not Path(cwd).expanduser().is_dir():
+            raise ValueError("This chat's working folder is no longer available")
+        async with self._session_lock:
+            matches = [job for job in self._jobs.values() if job.agent == agent and job.session_id == session_id]
+            if matches:
+                job = max(matches, key=lambda j: j.updated_at)
+                result = await self.queue_followup(job.job_id, task)
+            else:
+                job = await self.start_agent(agent, task, cwd, session_id=session_id)
+                result = {"job_id": job["job_id"], "accepted": True, "delivery": "queued"}
+            return {**result, "session_id": session_id}
 
     async def get_status(self, job_id: str | None = None) -> dict:
         if job_id is None:
@@ -320,7 +339,7 @@ class JobManager:
         # not turn a completed job back into a running one with a late reply.
         if self._requests.get(job_id) is not requests:
             return {"job_id": job_id, "accepted": True}
-        requests.pop(str(request_id))
+        requests.pop(str(request_id), None)  # The desktop may broadcast resolution before the reply arrives.
         matches = [key for key, event in self._pending.items()
                    if event["job_id"] == job_id and event["type"] == "job_waiting"
                    and str(event.get("request", {}).get("id")) == str(request_id)]
@@ -396,6 +415,18 @@ class JobManager:
                         return  # console output never expands voice status or steals notifications
                     if "session_id" in extra:
                         job.session_id = extra.pop("session_id")
+                    if kind == "job_requests_resolved":
+                        resolved = set(extra.pop("request_ids"))
+                        requests = self._requests.get(job.job_id, {})
+                        for ident in resolved:
+                            requests.pop(ident, None)
+                        self._pending = {key: event for key, event in self._pending.items()
+                                         if not (event["job_id"] == job.job_id and event["type"] == "job_waiting"
+                                                 and str(event.get("request", {}).get("id")) in resolved)}
+                        job.request = next(reversed(requests.values()), None) if requests else None
+                        if job.state == "waiting_for_user" and not requests:
+                            job.state = "running"
+                        kind = "job_progress"
                     if kind == "job_waiting":
                         if job.state == "stopping":
                             return  # late prompts cannot turn a stopped turn back into a waiting one
@@ -471,27 +502,32 @@ class JobManager:
             self._discard_queued(job, "The job was stopped before this instruction was sent")
             self._reject_delivery(self._active_inputs.get(job_id), "The job was stopped")
             self._clear_notifications(job_id)
-            self._event(job, "job_progress", "Stopping the coding job")
             runner = self._runners.get(job_id)
             task = self._tasks.get(job_id)
-            if runner:
+            detach = bool(runner and getattr(runner, "detach_on_stop", False))
+            self._event(job, "job_progress", "Disconnecting desktop monitoring" if detach else "Stopping the coding job")
+            if runner and not detach:
                 try:
                     await asyncio.wait_for(runner.interrupt(), timeout=3)
                 except (Exception, asyncio.CancelledError):
                     pass  # Always finish local cleanup below.
             if task:
-                try:
-                    await asyncio.wait_for(asyncio.shield(task), timeout=3)
-                except (Exception, asyncio.CancelledError):
+                if detach:
                     task.cancel()
+                else:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=3)
+                    except (Exception, asyncio.CancelledError):
+                        task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             if runner:
                 await runner.close()
                 self._runners.pop(job_id, None)
             job.request = None
             self._requests.pop(job_id, None)
-            job.state = "stopped"
-            self._event(job, "job_progress", "Coding job stopped; edits are retained")
+            job.state = "disconnected" if detach else "stopped"
+            self._event(job, "job_progress", "Stopped monitoring; desktop work may still be running" if detach
+                        else "Coding job stopped; edits are retained")
             return asdict(job)
 
     def pending_notifications(self) -> list[dict]:
