@@ -1,7 +1,8 @@
 # Local user-tool bundles
 
-The app's tools controller owns the build job and ADD / DISCARD UI. This module supplies validation,
-approval persistence and async execution; it never launches a coding agent or asks the user itself.
+Coding jobs build the user's tools. Valid bundles are registered automatically at startup and after
+jobs finish, and the voice session receives the updated tool list. There is no Add / Discard step.
+This module supplies validation, version tracking and async execution.
 
 A bundle is a folder named after its tool, under `TOOLS_DIR` (default
 `~/.local/share/voice-agent/tools/`). For example, `finder/tool.json`:
@@ -27,37 +28,35 @@ against the folder. A run command must reference a bundled file. This is local c
 permissions, not a sandbox. External interpreters, system utilities and installed dependencies are
 outside the bundle hash.
 
-## Build and approve
+## Build and use
 
 A tool is built, changed or deleted by an ordinary coding job: the voice model calls `start_agent` with
 cwd `TOOLS_DIR` and a task that starts with "Read TOOLSKILL.md first" (`src/voice_agent/TOOLSKILL.md`,
 the brief for the coding agent). The job works in `<name>/` directly.
 
-1. After every job, `App._check_tools()` reads each `<name>/` with `read_user_tool(folder, reserved)`
-   (built-in names only) and compares its digest with `approved_digests(root)`. The first new or changed
-   tool is offered in the bubble with ADD / DISCARD; a changed tool is unregistered until then. Folders
-   that are gone are unregistered and `forget`-ten.
-2. On ADD the app rereads the folder and refuses it if its digest differs from the one shown, then calls
-   `approve(root, tool)`, registers it and sends the new tool list to the voice session (`set_tools()`).
-   DISCARD deletes a new tool's folder and leaves a changed one switched off.
-3. At startup `load_user_tools(root, reserved)` registers only approved, unchanged tools. At every call
-   `run_script(tool, args)` copies and rechecks the bundle and the approval record in a worker thread, and runs the copy. A changed,
-   replaced, revoked or still-staged bundle returns an error and does not run.
+1. At startup `load_user_tools(root, reserved)` reads and validates each installed bundle, rejecting
+   built-in tool names. New and changed valid bundles are registered automatically.
+2. After every job, `App._check_tools()` refreshes installed tools and sends the new list to the voice
+   session (`set_tools()`). Deleted or invalid bundles are unregistered. No click is required.
+3. At every call `run_script(tool, args)` copies and rechecks the registered bundle version in a worker
+   thread, then runs that copy. If a bundle changes after registration, the stale handler returns an
+   error until the next refresh. An already running call keeps its original bundled files.
 
 `read_user_tool` also accepts a matching `<name>.new/` staging folder, for callers that build beside the
 installed copy; `load_user_tools` never loads those.
 
 The digest covers every regular file's relative path, bytes and executable bits. It does not include
-the containing folder's absolute path, so installation by rename preserves approval. Symlinks and
+the containing folder's absolute path, so installation by rename preserves the digest. Symlinks and
 special files are rejected. Scripts must keep mutable state and generated artifacts **outside**
-their own bundle. Each invocation executes a private temporary copy of the approved bytes, so editing
+their own bundle. Each invocation executes a private temporary copy of the registered bytes, so editing
 the installed tool during a call cannot change that call’s bundled imports. The copy is removed after
-execution; writes inside it do not persist. Python bytecode writes are disabled. Approval pins bundled
+execution; writes inside it do not persist. Python bytecode writes are disabled. The digest pins bundled
 code, not arbitrary external dependencies or the files it reads/writes as part of its task.
 
-`forget(root, name)` revokes approval; the app may then remove the folder. A previously loaded handler
-also stops working after revocation. Missing, edited, invalid or unapproved tools are logged and skipped
-by `load_user_tools`; a broken approval file fails closed. The app's existing tools keep working.
+The legacy `approved.json` file stores registered digests. `approve(root, tool)` now records a validated
+version automatically; its name is retained for callers. `forget(root, name)` clears that record and
+stops a loaded handler, but a later refresh registers a valid folder again. Delete the tool's folder
+to remove it permanently. Invalid tools are logged and skipped; a broken digest file fails closed.
 
 ## Limits and cleanup
 

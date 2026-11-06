@@ -1,8 +1,9 @@
-"""Offline tests for approved local scripts: no model, Finder or external service."""
+"""Offline tests for automatically registered local scripts; no model or external service."""
 
 import asyncio
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -21,13 +22,12 @@ def bundle(root, name="finder", code='import json,sys; print(json.dumps(json.loa
     return folder
 
 
-def test_staging_approval_reload_edit_and_revoke(tmp_path):
+def test_automatic_registration_reload_edit_and_remove(tmp_path):
     root = tmp_path / "tools"
     staged = bundle(root, stage=True)
     tool = read_user_tool(staged, {"start_agent"})
     assert "error" in asyncio.run(run_script(tool, {}))
-    approve(root, tool)
-    assert load_user_tools(root, set()) == []  # an approved staging folder still cannot execute
+    assert load_user_tools(root, set()) == []  # staging folders never register automatically
     installed = root / tool.name
     staged.rename(installed)
     loaded = load_user_tools(root, set())
@@ -41,19 +41,19 @@ def test_staging_approval_reload_edit_and_revoke(tmp_path):
     assert load_user_tools(root, {"finder"}) == []
     # Every bundled file matters, not just the entry point. A loaded handler is also revoked.
     (installed / "helper.py").write_text("VALUE = 1\n")
-    assert load_user_tools(root, set()) == []
     assert "error" in asyncio.run(run_script(current, {}))
-    revised = read_user_tool(installed, set())
-    approve(root, revised)
+    revised, = load_user_tools(root, set())  # a valid edit registers without a click
+    assert revised.digest != current.digest
     assert asyncio.run(run_script(revised, {})) == {}
     forget(root, "finder")
-    assert load_user_tools(root, set()) == []
     assert "error" in asyncio.run(run_script(revised, {}))
+    assert load_user_tools(root, set())[0].digest == revised.digest  # a refresh registers it again
     # Atomic approval writes preserve unrelated tools and leave no temporary files behind.
     other = read_user_tool(bundle(root, name="other"), set())
     approve(root, other)
     approve(root, revised)
     forget(root, "finder")
+    shutil.rmtree(installed)
     assert [t.name for t in load_user_tools(root, set())] == ["other"]
     assert not list(root.glob('.approved-*'))
     tools = Tools()
