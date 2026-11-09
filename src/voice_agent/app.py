@@ -77,13 +77,18 @@ def agents_note(installed: list[str]) -> str:
 
 class App:
     def __init__(self, url: str, token: str | None, rate: int = 24000, port: int = 8770, jobs=None,
-                 echo_cancellation: bool = True, agents: list[str] | None = None):
+                 echo_cancellation: bool = True, agents: list[str] | None = None, demo: Path | None = None):
         self.echo_cancellation = echo_cancellation
+        self.demo = None  # demo mode: a director speaks for the user and the mic is off (see demo.py)
+        if demo is not None:
+            from .demo import Demo
+            self.demo = Demo(self, demo)
         self.agents = installed_agents() if agents is None else agents
         self.inbox = Path(tempfile.mkdtemp(prefix="voice-agent-"))  # copies of files dropped in a plain browser
         self.face = FaceServer(port=port, on_answer=self._answer, on_user=self._user, on_forget=self._forget,
                                on_control=self._control, on_activity=self._activity,
-                               on_conversation=self._conversation, upload_dir=self.inbox)
+                               on_conversation=self._conversation, upload_dir=self.inbox,
+                               routes=self.demo.routes() if self.demo else ())
         self.open_window = lambda url, title: webbrowser.open(url)  # main() swaps in a pywebview window
         self.paused = False
         self.mascot = "hug"  # main() sets --mascot; the history window names the agent after it
@@ -114,6 +119,8 @@ class App:
     def _play(self, pcm: bytes) -> None:
         if self.audio:
             self.audio.play(pcm)
+        if self.demo:
+            self.demo.agent_audio(len(pcm))
 
     def _log(self, who: str, text: str) -> dict | None:
         """One history entry: "you" (spoken), "typed", "agent" or "event"."""
@@ -124,6 +131,8 @@ class App:
         return entry
 
     def _on_voice_event(self, kind: str, data) -> None:
+        if self.demo:
+            self.demo.voice_event(kind, data)
         if kind == "barge_in" and self.audio:
             self.audio.clear()
         if kind == "said":
@@ -349,7 +358,7 @@ class App:
 
     # --- pause and quit (the page's right-click / Esc menu) -----------------
     async def _mic(self, pcm: bytes) -> None:
-        if not self.paused:
+        if not self.paused and not self.demo:  # in a demo the director speaks for the user
             await self.session.send_audio(pcm)
 
     async def _control(self, msg: dict) -> None:
@@ -433,6 +442,8 @@ class App:
     async def _forward_job_events(self) -> None:
         while True:
             ev = await self.jobs.events.get()
+            if self.demo:
+                self.demo.job_event(ev)
             label = {"job_started": "STARTED", "job_waiting": "NEEDS YOUR INPUT", "job_done": "FINISHED",
                      "job_failed": "FAILED"}.get(ev.get("type"))
             if label:
@@ -518,11 +529,13 @@ def main() -> None:
     p.add_argument("--mascot", default="hug", choices=MASCOTS, help="the default mascot")
     p.add_argument("--keyboard", action="store_true", help="show a small keyboard key on the mascot (typing works anyway)")
     p.add_argument("--no-echo-cancellation", action="store_true", help="turn off echo cancellation (use headphones)")
+    p.add_argument("--demo", type=Path, metavar="FOLDER", help="demo mode: the mic is off and a director speaks for the"
+                   " user through /demo/* on the local port; the timeline goes to FOLDER (see demos/DIRECTOR.md)")
     a = p.parse_args()
     if not 0.3 <= a.size <= 4:
         p.error("--size must be between 0.3 and 4")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
-    app = App(a.url, hf_token(), a.rate, a.port, echo_cancellation=not a.no_echo_cancellation)
+    app = App(a.url, hf_token(), a.rate, a.port, echo_cancellation=not a.no_echo_cancellation, demo=a.demo)
     app.mascot = a.mascot
 
     try:

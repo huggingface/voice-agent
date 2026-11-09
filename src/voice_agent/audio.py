@@ -28,11 +28,23 @@ def _stream_clock_offset(stream) -> float:
     return min(estimates)[1]  # the shortest read is the least skewed by scheduling
 
 
+def mix(agent: bytes, user: bytes, n: int) -> bytes:
+    """n bytes of PCM16: both voices summed, clipped, and padded with silence."""
+    if not user:
+        return agent + b"\0" * (n - len(agent))
+    total = np.zeros(n // 2, np.int32)
+    for pcm in (agent, user):
+        samples = np.frombuffer(pcm, dtype=np.int16)
+        total[:len(samples)] += samples
+    return np.clip(total, -32768, 32767).astype(np.int16).tobytes()
+
+
 class Audio:
     """Plays PCM16 chunks in order and streams the microphone to on_mic.
 
     clear() drops queued speech (barge-in). on_level(0..1) reports the loudness of what is
-    actually playing, so the mouth matches the voice.
+    actually playing, so the mouth matches the voice. play_user() mixes in a second voice, the
+    scripted user of a demo, which the mouth ignores.
     """
 
     def __init__(self, rate: int, on_mic: Callable[[bytes], Awaitable[None]],
@@ -40,6 +52,7 @@ class Audio:
                  block: int = 480):
         self.rate, self.on_mic, self.on_level, self.block = rate, on_mic, on_level, block
         self._buf = bytearray()
+        self._user = bytearray()  # a demo's scripted user voice
         self._lock = threading.Lock()
         self._aec = None
         if echo_cancellation:
@@ -52,6 +65,15 @@ class Audio:
     def play(self, pcm16: bytes) -> None:
         with self._lock:
             self._buf.extend(pcm16)
+
+    def play_user(self, pcm16: bytes) -> None:
+        with self._lock:
+            self._user.extend(pcm16)
+
+    @property
+    def busy(self) -> bool:
+        """Speech is still queued for the speaker, the agent's or the scripted user's."""
+        return bool(self._buf or self._user)
 
     def clear(self) -> None:
         with self._lock:
@@ -71,8 +93,9 @@ class Audio:
             with self._lock:
                 chunk = bytes(self._buf[:n])
                 del self._buf[:n]
-            out[:len(chunk)] = chunk
-            out[len(chunk):] = b"\0" * (n - len(chunk))
+                user = bytes(self._user[:n])
+                del self._user[:n]
+            out[:] = mix(chunk, user, n)
             if self._aec is not None:
                 self._aec.render(bytes(out), time_info.outputBufferDacTime + offsets["out"])
             samples = np.frombuffer(chunk, dtype=np.int16) if chunk else np.zeros(1, np.int16)

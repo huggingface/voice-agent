@@ -25,6 +25,7 @@ GET /console?job=<id>     a read-only console for one job; it polls
 GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool", "delivery"?}],
                                           "next", "reset"?}   lines with a known id append to or replace that row
 GET /history              the conversation window; it polls
+/demo/say, /demo/wait, /demo/state, /demo/mark   only with --demo (see demo.py)
 GET /conversation?after=<next>  -> {"entries": [{"id", "t", "who": "you"|"typed"|"agent"|"event", "text"}], "next", "paused"}
                                    the last entry comes again (a reply may still be growing); replace rows by id
 """
@@ -49,7 +50,7 @@ class FaceServer:
                  on_control: Callable[[dict], Awaitable[None]] | None = None,
                  on_activity: Callable[[str, int | None], Awaitable[dict]] | None = None,
                  on_conversation: Callable[[int | None], Awaitable[dict]] | None = None,
-                 upload_dir: Path | None = None):
+                 upload_dir: Path | None = None, routes: list[web.RouteDef] = ()):
         self.host, self.port, self.on_answer, self.on_user, self.on_forget = host, port, on_answer, on_user, on_forget
         self.on_control = on_control
         self.on_activity = on_activity
@@ -65,6 +66,7 @@ class FaceServer:
         self.app.router.add_get("/activity", self._activity)
         self.app.router.add_get("/history", lambda r: web.FileResponse(STATIC / "history.html"))
         self.app.router.add_get("/conversation", self._conversation)
+        self.app.add_routes(routes)  # e.g. demo mode's /demo/*; before the static catch-all
         self.app.router.add_static("/", STATIC)
         self._runner: web.AppRunner | None = None
 

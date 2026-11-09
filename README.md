@@ -49,6 +49,23 @@ full) and connects to the compute URL it returns. A `ws://…/v1/realtime` URL (
 speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/voice-agent/workspaces/`.
 </details>
 
+## Recording demos
+
+A director, usually a Claude Code session following [`demos/DIRECTOR.md`](demos/DIRECTOR.md), can play
+the user, so a demo runs the same way every take without anyone talking:
+
+```sh
+python3 scripts/demo/tts.py demos/pages.md       # render the script's lines with OmniVoice (needs $HF_TOKEN)
+voice-agent --demo demos/out/pages-1             # mic off; /demo/* on the local port; timeline.jsonl in the folder
+python3 scripts/demo/ctl.py say demos/pages.md "Which document do I have open?"   # speak, wait for the reply
+uv run scripts/demo/trim.py demos/out/pages-1/timeline.jsonl recording.mov demo.mp4  # cut the pauses
+```
+
+The scripted voice plays through the speakers, so a screen recording with system audio picks it up, and goes
+straight to the voice session as the microphone. `trim.py` finds the first line in the recording's
+sound to line the timeline up with it, keeps every line and reply, and cuts the dead air (`--fast 8`
+turns a job's quiet work into a time-lapse instead). See `src/voice_agent/demo.py` for the API.
+
 ## Layout
 
 | Path | What |
@@ -59,6 +76,7 @@ speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/
 | `src/voice_agent/tools.py` | tool registry the voice model calls, and the user's own tools (read, record, run) |
 | `src/voice_agent/face_server.py`, `face/` | local page with the mascot and bubble, fed over a websocket |
 | `src/voice_agent/jobs/` | session manager and coding-agent adapters (separate PR) |
+| `src/voice_agent/demo.py`, `scripts/demo/`, `demos/` | demo mode: a director speaks for the user; render, remote and trim scripts |
 
 ## Contracts
 
