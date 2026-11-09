@@ -263,6 +263,11 @@ class CodexBackend:
         self._requests.clear()
 
 
+# The SDK rejects any CLI message over 1 MB by default, and one Read of a
+# screenshot returns the whole image as base64 in a single message.
+CLAUDE_MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
 class ClaudeBackend:
     def __init__(self):
         self.client = None
@@ -291,7 +296,8 @@ class ClaudeBackend:
                     self._requests.pop(request_id, None)
 
             options = {"cwd": cwd, "permission_mode": "auto", "can_use_tool": can_use_tool,
-                       "include_partial_messages": True}
+                       "include_partial_messages": True,
+                       "max_buffer_size": CLAUDE_MAX_MESSAGE_BYTES}
             if session_id:
                 options["resume"] = session_id
             self.client = sdk.ClaudeSDKClient(options=sdk.ClaudeAgentOptions(**options))

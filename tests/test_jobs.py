@@ -77,6 +77,7 @@ class JobSmokeTests(unittest.IsolatedAsyncioTestCase):
         options = factory.call_args.kwargs["options"]
         self.assertEqual(options.permission_mode, "auto")
         self.assertTrue(options.include_partial_messages)
+        self.assertEqual(options.max_buffer_size, 64 * 1024 * 1024)
         self.assertEqual(options.resume, "claude-session")
         # Native ask rules can still reach the host and receive a denial.
         pending = asyncio.create_task(options.can_use_tool("Bash", {"command": "x"}, None))
