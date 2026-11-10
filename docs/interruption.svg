@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="560" viewBox="0 0 1000 560" role="img" aria-labelledby="title desc">
+  <title id="title">Voice Agent — interruption correction flow</title>
+  <desc id="desc">A speech-start event clears playback, sends item truncations and retrieves the server's heard text. The matching bubble animates the unheard suffix; history keeps a static strike.</desc>
+  <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#111"/></marker></defs>
+  <rect width="1000" height="560" fill="#f6f5f0"/>
+  <g fill="none" stroke="#111" stroke-width="2"><rect x="24" y="24" width="952" height="512"/><path d="M24 104H976M24 484H976M760 24V104"/></g>
+  <g font-family="monospace" fill="#111">
+    <text x="44" y="56" font-size="13">VOICE AGENT / CONVERSATION SYSTEMS</text>
+    <text x="44" y="86" font-size="24" font-weight="bold">INTERRUPTION CORRECTION</text>
+    <text x="780" y="57" font-size="13">SIGNAL FLOW</text><text x="780" y="82" font-size="13">VA–IC / REV 01</text>
+    <g fill="#fff" stroke="#111" stroke-width="2">
+      <rect x="54" y="146" width="240" height="104"/><rect x="380" y="146" width="240" height="104"/><rect x="706" y="146" width="240" height="104"/>
+      <rect x="380" y="332" width="240" height="104"/><rect x="706" y="332" width="240" height="104"/>
+    </g>
+    <g font-size="15" font-weight="bold"><text x="72" y="176">01  USER INTERRUPTS</text><text x="398" y="176">02  CLEAR SPEAKER</text><text x="724" y="176">03  SERVER HISTORY</text><text x="398" y="362">05  MATCHED REPLY</text><text x="724" y="362">04  READ HEARD TEXT</text></g>
+    <g font-size="12"><text x="72" y="204">speech_started</text><text x="72" y="225">revoke late audio</text><text x="398" y="204">snapshot rendered samples</text><text x="398" y="225">per item + content index</text><text x="724" y="204">item.truncate(audio_end_ms)</text><text x="724" y="225">keep the spoken prefix</text><text x="724" y="390">item.retrieve → retrieved</text><text x="724" y="411">response ID + corrected text</text><text x="398" y="390">bubble: animated pen stroke</text><text x="398" y="411">history: static strike</text></g>
+    <g fill="none" stroke="#111" stroke-width="2" marker-end="url(#arrow)"><path d="M294 198H372"/><path d="M620 198H698"/><path d="M826 250V324"/><path d="M706 384H628"/></g>
+    <text x="54" y="365" font-size="12">INVARIANTS</text><text x="54" y="389" font-size="12">• preserve the full visible reply</text><text x="54" y="411" font-size="12">• cross out only unheard words</text><text x="54" y="433" font-size="12">• never alter a newer bubble</text>
+    <text x="44" y="515" font-size="12">PCM16 / 24 kHz · sample-based cut · response-keyed UI · reduced-motion support</text>
+  </g>
+</svg>

@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Conversation</title>
+<link rel="stylesheet" href="interruption.css">
 <style>
   @font-face { font-family: "Silkscreen"; src: url("fonts/Silkscreen-Regular.ttf"); }  /* OFL, see fonts/OFL.txt */
   :root { --pixel: "Silkscreen", monospace; }
@@ -39,6 +40,7 @@
   <div class="foot"><span>NEWEST AT THE BOTTOM</span>
     <span class="right"><span id="count"></span><button id="latest" hidden>↓ LATEST</button><button id="copy">COPY</button></span></div>
 <script src="characters.js"></script>
+<script src="interruption.js"></script>
 <script>
   // Everything said this session, as the mascot's bubbles. It polls /conversation; the last entry is
   // sent again each time (a reply can still be growing), so rows are replaced by id. It follows the end
@@ -67,11 +69,20 @@
     if (e.who === 'event') { d.className = 'event'; d.innerHTML = time + esc(e.text); return }
     const mine = e.who !== 'agent'
     d.className = 'bub ' + (mine ? 'you' : 'agent')
-    d.innerHTML = `<span class="tab">${WHO[e.who] || esc(e.who).toUpperCase()}${time}</span>${esc(e.text.trim())}${tailSvg(mine)}`
+    d.innerHTML = `<span class="tab">${WHO[e.who] || esc(e.who).toUpperCase()}${time}</span><span class="body"></span>${tailSvg(mine)}`
+    const body = d.querySelector('.body')
+    body.textContent = e.text.trim()
+    if (e.heard_text != null) {
+      strikeUnheard(body, e.heard_text)
+      d.title = 'Interrupted — unheard words are crossed out'
+    }
   }
   function add(e) {
     const known = rows.get(e.id)
-    if (known) { known.e = e; render(known.d, e); return }
+    if (known) {
+      if (known.e.text === e.text && known.e.heard_text === e.heard_text) return
+      known.e = e; render(known.d, e); return
+    }
     const d = document.createElement('div'), row = { d, e }; render(d, e); log.append(d); rows.set(e.id, row); all.push(row)
   }
   async function poll() {
@@ -92,7 +103,7 @@
   log.addEventListener('scroll', () => { latest.hidden = following() })
   latest.onclick = () => { log.scrollTop = log.scrollHeight; latest.hidden = true }
   copy.onclick = async () => {
-    const text = all.map(({ e }) => `[${clock(e.t)}] ${e.who === 'event' ? '' : (WHO[e.who] || e.who) + ': '}${e.text.trim()}`).join('\n')
+    const text = all.map(({ e }) => `[${clock(e.t)}] ${e.who === 'event' ? '' : (WHO[e.who] || e.who) + ': '}${(e.heard_text ?? e.text).trim()}`).join('\n')
     try { await navigator.clipboard.writeText(text) } catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove() }
     copy.textContent = 'COPIED'; setTimeout(() => (copy.textContent = 'COPY'), 1200)
   }

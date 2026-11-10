@@ -10,6 +10,7 @@ import asyncio
 import logging
 import threading
 import time
+from collections import deque
 from typing import Awaitable, Callable
 
 import numpy as np
@@ -41,6 +42,8 @@ class Audio:
         self.rate, self.on_mic, self.on_level, self.block = rate, on_mic, on_level, block
         self._buf = bytearray()
         self._lock = threading.Lock()
+        self._segments = deque()  # (item_id, content_index, bytes) in speaker order
+        self._positions: dict[tuple[str, int], list[int]] = {}  # received, rendered PCM bytes
         self._aec = None
         if echo_cancellation:
             try:
@@ -49,14 +52,52 @@ class Audio:
             except Exception as e:  # missing native library or unsupported rate: keep working without it
                 log.warning("echo cancellation unavailable (%s); use headphones", e)
 
-    def play(self, pcm16: bytes) -> None:
+    def play(self, pcm16: bytes, item_id: str = "", content_index: int = 0) -> None:
+        if not pcm16:
+            return
         with self._lock:
             self._buf.extend(pcm16)
+            key = (item_id, content_index)
+            self._segments.append((key, len(pcm16)))
+            position = self._positions.setdefault(key, [0, 0])
+            position[0] += len(pcm16)
+            # Finished items need no correction. Keep recent positions in case
+            # the next audio chunk belongs to the same item.
+            for old in list(self._positions)[:-128]:
+                if self._positions[old][0] == self._positions[old][1]:
+                    del self._positions[old]
 
-    def clear(self) -> None:
+    def clear(self) -> list[dict]:
+        """Drop queued audio and snapshot each cut item's rendered position.
+
+        Like the demo's AudioWorklet, count samples handed to the output callback,
+        rather than elapsed time since the reply started (which includes stalls).
+        """
         with self._lock:
+            cuts = [{"item_id": item_id, "content_index": index,
+                     "audio_end_ms": played * 1000 // (self.rate * 2)}
+                    for (item_id, index), (received, played) in self._positions.items()
+                    if item_id and played < received]
             self._buf.clear()
+            self._segments.clear()
+            self._positions.clear()
         self.on_level(0.0)
+        return cuts
+
+    def _take(self, n: int) -> bytes:
+        """Consume one speaker block and its item positions under the same lock."""
+        with self._lock:
+            chunk = bytes(self._buf[:n])
+            del self._buf[:n]
+            remaining = len(chunk)
+            while remaining:
+                key, size = self._segments.popleft()
+                used = min(remaining, size)
+                self._positions[key][1] += used
+                remaining -= used
+                if used < size:
+                    self._segments.appendleft((key, size - used))
+            return chunk
 
     async def run(self) -> None:
         """Open both streams and forward microphone audio until cancelled."""
@@ -68,9 +109,7 @@ class Audio:
 
         def speaker(out, frames, time_info, status) -> None:
             n = frames * 2
-            with self._lock:
-                chunk = bytes(self._buf[:n])
-                del self._buf[:n]
+            chunk = self._take(n)
             out[:len(chunk)] = chunk
             out[len(chunk):] = b"\0" * (n - len(chunk))
             if self._aec is not None:

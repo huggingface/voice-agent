@@ -4,7 +4,8 @@ Messages to the page (JSON):
   {"type": "identity", "who": "default" | "claude" | "codex" | "opencode"}   ("default" is the chosen mascot)
   {"type": "voice", "state": "listening" | "speaking" | "idle"}
   {"type": "level", "value": 0..1}                       mouth follows real playback
-  {"type": "said", "text": "..."}                        append to the bubble
+  {"type": "said", "text": "...", "response_id": "..."} append to the bubble
+  {"type": "assistant_heard", "text": "...", "response_id": "..."} cross out that reply's unheard ending
   {"type": "bubble", "text": "...", "links": [{"title", "url"}], "ask": {"job_id", "request_id"}}
                                                          replace the bubble; "ask" adds Allow / Deny buttons
                                                          (or {"action": "quit", "yes", "no"}: two labelled buttons)
@@ -25,8 +26,9 @@ GET /console?job=<id>     a read-only console for one job; it polls
 GET /activity?job=<id>&after=<next>  -> {"agent", "state", "cwd", "lines": [{"seq", "id", "append", "kind", "text", "tool", "delivery"?}],
                                           "next", "reset"?}   lines with a known id append to or replace that row
 GET /history              the conversation window; it polls
-GET /conversation?after=<next>  -> {"entries": [{"id", "t", "who": "you"|"typed"|"agent"|"event", "text"}], "next", "paused"}
+GET /conversation?after=<next>  -> {"entries": [{"id", "t", "who": "you"|"typed"|"agent"|"event", "text", "heard_text"?}], "next", "paused"}
                                    the last entry comes again (a reply may still be growing); replace rows by id
+                                   older corrected replies are replayed too; heard_text is what was actually spoken
 """
 
 import json
