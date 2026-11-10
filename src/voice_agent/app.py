@@ -101,6 +101,8 @@ class App:
         self._reserved: set[str] = set()
         self.history: list[dict] = []  # this run's conversation, for show_history; kept in memory only
         self._speaking: dict | None = None  # the agent reply that "said" deltas are still adding to
+        self._response_id = ""
+        self._replies: dict[str, dict] = {}  # corrections can arrive after another reply starts
         instructions = INSTRUCTIONS.replace("{tools}", str(user_tools.TOOLS_DIR)).replace("{skill}", str(TOOLSKILL))
         self.session = RealtimeSession(url, token, self.tools, instructions + "\n" + agents_note(self.agents),
                                        self._play, self._on_voice_event, rate)
@@ -111,9 +113,9 @@ class App:
             self._sync_tools()
 
     # --- face ------------------------------------------------------------
-    def _play(self, pcm: bytes) -> None:
+    def _play(self, pcm: bytes, item_id: str = "", content_index: int = 0) -> None:
         if self.audio:
-            self.audio.play(pcm)
+            self.audio.play(pcm, item_id, content_index)
 
     def _log(self, who: str, text: str) -> dict | None:
         """One history entry: "you" (spoken), "typed", "agent" or "event"."""
@@ -123,12 +125,25 @@ class App:
         self.history.append(entry)
         return entry
 
-    def _on_voice_event(self, kind: str, data) -> None:
-        if kind == "barge_in" and self.audio:
-            self.audio.clear()
+    def _on_voice_event(self, kind: str, data):
+        if kind == "barge_in":
+            return self.audio.clear() if self.audio else []
+        if kind == "reply_started":
+            self._response_id = data
+            self._speaking = None
+        if kind == "assistant_heard":
+            entry = self._replies.get(data["response_id"])
+            if entry is not None:
+                entry["heard_text"] = data["text"]
+            asyncio.create_task(self.face.send(type="assistant_heard", **data))
+            return
         if kind == "said":
             if self._speaking is None:
                 self._speaking = self._log("agent", data)
+                if self._speaking is not None and self._response_id:
+                    self._replies[self._response_id] = self._speaking
+                    while len(self._replies) > 128:
+                        del self._replies[next(iter(self._replies))]
             else:
                 self._speaking["text"] += data
         elif kind in ("heard", "listening", "idle"):
@@ -136,7 +151,8 @@ class App:
             if kind == "heard":
                 self._log("you", data or "")
         msg = {"listening": dict(type="voice", state="listening"), "speaking": dict(type="voice", state="speaking"),
-               "idle": dict(type="voice", state="idle"), "said": dict(type="said", text=data)}.get(kind)
+               "idle": dict(type="voice", state="idle"),
+               "said": dict(type="said", text=data, response_id=self._response_id)}.get(kind)
         if msg:
             asyncio.create_task(self.face.send(**msg))
 
@@ -414,7 +430,10 @@ class App:
     async def _conversation(self, after: int | None) -> dict:
         """Entries from ``after`` on; the last one is sent again, since a reply can still be growing."""
         start = max(0, (after or 0) - 1)
-        return {"entries": self.history[start:], "next": len(self.history),
+        # A late playback correction may update an older row after the user
+        # transcript or next reply is already visible. Replay those rows too.
+        corrected = [e for e in self._replies.values() if e["id"] < start and "heard_text" in e]
+        return {"entries": sorted(corrected + self.history[start:], key=lambda e: e["id"]), "next": len(self.history),
                 "paused": self.paused}
 
     # --- the read-only console ----------------------------------------------

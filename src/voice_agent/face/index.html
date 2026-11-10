@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Voice Agent</title>
+<link rel="stylesheet" href="interruption.css">
 <style>
   @font-face { font-family: "Silkscreen"; src: url("fonts/Silkscreen-Regular.ttf"); }  /* OFL, see fonts/OFL.txt */
   :root { --pixel: "Silkscreen", monospace; }
@@ -83,6 +84,7 @@
   </div>
 
 <script src="characters.js"></script>
+<script src="interruption.js"></script>
 <script>
   const params = new URLSearchParams(location.search)
   // ?size=1.5 scales everything (the window is scaled to match); ?keyboard=1 shows the key
@@ -233,7 +235,7 @@
   }
 
   // the agent's bubble: spoken text streams in; display() and permission questions add buttons
-  let agentBub = null, raw = '', newTurn = true, hideTimer = null, pendingAsk = null
+  let agentBub = null, raw = '', newTurn = true, hideTimer = null, pendingAsk = null, bubbleResponseId = ''
   function agentBubble() {
     if (!agentBub) {
       agentBub = makeBubble('agent', CHARS[key].name, false); stack.append(agentBub)
@@ -244,8 +246,9 @@
     clearTimeout(hideTimer)
     return agentBub
   }
-  function showAgent(text, links = [], append = false, ask = null) {
+  function showAgent(text, links = [], append = false, ask = null, responseId = '') {
     const b = agentBubble()
+    bubbleResponseId = responseId
     raw = append ? raw + text : text
     const body = b.querySelector('.body'), atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 4
     body.textContent = raw.replace(/<\/?[a-z][^>]*>/gi, '').trim()  // models sometimes wrap speech in <speak> tags
@@ -421,7 +424,16 @@
       if (voice === 'speaking') newTurn = true
       if (voice === 'idle') { setMouth(0); hideAgentLater() }
     } else if (msg.type === 'level') setMouth(LEVELS.filter(t => msg.value >= t).length)
-    else if (msg.type === 'said') { if (sentBub) { sentBub.remove(); sentBub = null } showAgent(msg.text, [], !newTurn); newTurn = false }
+    else if (msg.type === 'said') { if (sentBub) { sentBub.remove(); sentBub = null } showAgent(msg.text, [], !newTurn, null, msg.response_id || ''); newTurn = false }
+    else if (msg.type === 'assistant_heard') {
+      // A late correction must neither touch a new reply/tool bubble nor
+      // bring back one that has already faded.
+      if (agentBub && bubbleResponseId && bubbleResponseId === msg.response_id) {
+        strikeUnheard(agentBub.querySelector('.body'), msg.text)
+        fitAgent(agentBub, false)
+        hideAgentLater()
+      }
+    }
     else if (msg.type === 'bubble') { showAgent(msg.text, msg.links, false, msg.ask); newTurn = true; hideAgentLater() }
     else if (msg.type === 'files') addFiles(msg.paths || [], dropAt)
     else if (msg.type === 'attached') attached(msg.paths || [], msg.kind || 'file')

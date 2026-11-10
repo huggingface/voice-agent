@@ -31,6 +31,10 @@ while coding jobs keep working; click the mascot to wake it. Quit asks first if 
 just ask: *"pause"*, *"quit"* or *"show me the history"* (the agent finishes speaking first). Show History opens
 everything said this session, in the bubble style, for when a reply went by too fast.
 
+Interrupt a spoken reply and the bubble draws a pen stroke through the words you didn't hear.
+Show History keeps those words crossed out; Copy includes only the heard part. This uses the
+speech-to-speech endpoint's playback truncation and corrected conversation history.
+
 Ask for new abilities: *"make me a tool that opens folders in Finder"*. A coding agent builds a small tool for
 it (following [`TOOLSKILL.md`](src/voice_agent/TOOLSKILL.md)) in `~/.local/share/voice-agent/tools/`; when the
 job is done, the agent can call it directly, in under a second. Ask the same way to change or delete a tool.
@@ -79,3 +83,13 @@ speech-to-speech's (vendored in `vendor/`). Coding jobs live in `~/.local/share/
 ```sh
 uv run pytest
 ```
+
+The browser checks use Playwright and Chromium:
+
+```sh
+uv run --with playwright playwright install chromium
+uv run --with playwright pytest
+```
+
+Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use an existing Chromium binary instead. Browser checks
+are skipped when Playwright is not installed; audio and protocol checks do not need audio hardware.
