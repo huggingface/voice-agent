@@ -182,3 +182,16 @@ def test_tools_folder_is_checked_after_each_job(tmp_path, monkeypatch):
         assert not any("ask" in m for m in sent)  # no ADD / DISCARD card any more
 
     asyncio.run(run())
+
+
+def test_celebrate_is_built_in(monkeypatch):
+    import voice_agent.app as app_module
+    started = []
+    monkeypatch.setattr(app_module.sys, "platform", "darwin")
+    monkeypatch.setattr(app_module.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+    app = App("ws://unused", None, jobs=FakeJobs([]), agents=["claude"])
+    assert "celebrate" in app._reserved  # a user's own tool can't take the name
+    got = asyncio.run(app.tools.call("celebrate", {"message": "  Happy\n birthday! "}))
+    assert got == {"shown": "celebration", "message": "Happy birthday!"}
+    assert started[0][-2:] == [str(app_module.CELEBRATION), "Happy birthday!"] and app_module.CELEBRATION.is_file()
+    assert asyncio.run(app.tools.call("celebrate", {})) == {"shown": "celebration"}
