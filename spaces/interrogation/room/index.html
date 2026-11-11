@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interrogation Room</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&family=Special+Elite&family=Caveat&display=swap" rel="stylesheet">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="static/room.css">
+</head>
+<body>
+<div class="stage"><div class="scene s0" id="scene">
+ <svg class="room" id="back"></svg>
+ <img class="sprite" id="sprite" alt="">
+ <svg class="room" id="front"></svg>
+ <svg class="drops" id="drops"></svg>
+ <button class="folder" id="folder" title="Open the case file" aria-label="Open the case file"><svg id="folderArt"></svg></button>
+ <div class="hint" id="hint">CLICK THE FILE</div>
+ <button class="tape" id="tape" title="Pause or resume the microphone" aria-label="Pause or resume the microphone"></button>
+
+ <div class="hud">
+  <div class="meter" id="meter">PRESSURE <i></i><i></i><i></i></div>
+  <div class="timer" id="timer">15:00</div>
+ </div>
+ <button class="btn logbtn" id="logbtn">DIALOGUE</button>
+ <div class="bubble" id="bubble" hidden><b id="who"></b><span id="said"></span></div>
+ <div class="you" id="you" hidden></div>
+ <div class="recl" id="recl"><i></i><span>REC - CLICK THE TAPE TO PAUSE</span></div>
+ <form class="ask" id="ask"><input id="q" maxlength="4000" placeholder="or type a question..." autocomplete="off"><button class="btn">ASK</button></form>
+ <div class="log" id="log"></div>
+
+ <div class="dim" id="dim"></div>
+ <div class="file" id="file" role="dialog" aria-label="Case file">
+  <div class="cover"></div>
+  <div class="tab" id="tab"></div>
+  <button class="close" id="close">CLOSE FILE X</button>
+  <div class="page left">
+   <h1 id="title"></h1>
+   <div class="caseno" id="caseno"></div>
+   <p class="typed" id="brief"></p>
+   <div class="mug"><div class="clip"></div><img id="mug" alt=""><span id="mugname"></span></div>
+   <p class="typed" id="backstory"></p>
+   <div class="stmt"><b>STATEMENT OF THE SUSPECT</b><p id="statement"></p><div class="sig" id="sig"></div></div>
+   <div class="stamp">CONFESSED</div>
+  </div>
+  <div class="page right" id="evidence">
+   <div class="help">Show Ren a slip and he has to answer to it.</div>
+  </div>
+ </div>
+
+ <div class="card" id="card">
+  <h1 id="cardTitle">THE LARK JOB</h1>
+  <p id="cardText">An interrogation, by voice. Read the case file, put the evidence on the table and get the truth out of the suspect.</p>
+  <p class="small">Headphones work best. The microphone starts when you enter.</p>
+  <button class="btn big" id="enter">ENTER THE ROOM</button>
+ </div>
+</div></div>
+<script src="static/room.js"></script>
+</body></html>
