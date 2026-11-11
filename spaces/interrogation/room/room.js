@@ -264,8 +264,8 @@ function setMic() {
   const listening = micOn && !paused;
   scene.classList.toggle('paused', !listening);
   draw($('front'), front(listening));
-  $('recl').lastChild.textContent = !micOn ? 'NO MICROPHONE - TYPE YOUR QUESTIONS'
-    : paused ? 'PAUSED - CLICK THE TAPE TO LISTEN' : 'REC - CLICK THE TAPE TO PAUSE';
+  $('recl').lastChild.textContent = !micOn ? 'NO MICROPHONE - TYPE BELOW'
+    : paused ? 'PAUSED - CLICK TO LISTEN' : 'REC - CLICK TO PAUSE';
 }
 
 // ---- socket --------------------------------------------------------------

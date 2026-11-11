@@ -37,7 +37,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .show-log .bubble:after{left:auto;right:-16px;border-color:transparent;border-bottom-color:var(--txt);border-left-color:var(--txt)}
 .you{position:absolute;left:854px;bottom:80px;width:406px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:20px;line-height:1;color:#a9c7ff;text-shadow:2px 2px 0 #000;pointer-events:none}
 .you:before{content:"YOU  ";font-family:'Press Start 2P';font-size:8px;opacity:.7}
-.recl{position:absolute;left:112px;top:660px;width:320px;font-family:'Press Start 2P';font-size:8px;pointer-events:none}
+.recl{position:absolute;left:112px;top:660px;width:210px;font-family:'Press Start 2P';font-size:8px;pointer-events:none}
 .recl i{display:inline-block;width:8px;height:8px;background:var(--red);margin-right:6px}
 .paused .recl i{background:#4a4866}
 .ask{position:absolute;left:854px;top:648px;width:406px;display:flex;gap:8px}
