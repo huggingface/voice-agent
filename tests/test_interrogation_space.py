@@ -88,3 +88,20 @@ def test_staging_requires_a_dedicated_new_destination_and_real_assets(tmp_path):
     (room / "leaked-file").symlink_to(destination / "keep.txt")
     with pytest.raises(ValueError, match="symbolic"):
         prepare(room, tmp_path / "space")
+
+
+@pytest.mark.parametrize("private_path", [
+    ".env", ".env.production", "private_case.py", "private_case.json",
+    "nested/.tokens/secret", "settings.yaml", "credentials.pem", "Dockerfile",
+])
+def test_staging_rejects_private_and_source_files_before_creating_output(tmp_path, private_path):
+    room = tmp_path / "room"
+    room.mkdir()
+    (room / "index.html").write_text("public room")
+    private = room / private_path
+    private.parent.mkdir(parents=True, exist_ok=True)
+    private.write_text("PRIVATE_DATA_MUST_NOT_BECOME_STATIC")
+    destination = tmp_path / "space"
+    with pytest.raises(ValueError, match="Only public browser assets"):
+        prepare(room, destination)
+    assert not destination.exists()

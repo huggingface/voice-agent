@@ -18,6 +18,12 @@ only aiohttp and its dependencies and runs as user 1000.
 The Space metadata and user permissions follow the
 [Hugging Face Docker Space guide](https://huggingface.co/docs/hub/spaces-sdks-docker).
 
+Staging accepts HTML, CSS, JavaScript (`.js`/`.mjs`), browser images, fonts and media.
+It rejects hidden paths, symlinks and other file types **before creating the bundle**.
+Keep private files, Python source, JSON case data and build configuration outside
+the room directory. This is a public-asset boundary, not a content scanner: every
+accepted file must be intended for the browser.
+
 The staged `README.md` contains the Docker Space metadata, and `Dockerfile` is at
 the context root. Upload the **staged directory**, rather than this repository,
 to the agreed Docker Space. With an existing empty Docker Space and authorization
