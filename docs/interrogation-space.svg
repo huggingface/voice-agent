@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="430" viewBox="0 0 1040 430">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0 8 4 0 8" fill="none" stroke="#23445b"/></marker></defs>
+<rect width="1040" height="430" fill="#faf9f4"/><g fill="#19384e" font-family="monospace">
+<text x="30" y="37" font-size="21" font-weight="bold">THE LARK JOB / SPACE PACKAGING</text><text x="30" y="61" font-size="12">DEPLOYMENT ASSEMBLY • PUBLIC ASSETS SEPARATE FROM PRIVATE SERVER INSTRUCTIONS</text>
+<g stroke="#23445b" stroke-width="2" fill="none"><rect x="30" y="100" width="245" height="100"/><rect x="30" y="240" width="245" height="90"/><rect x="360" y="110" width="285" height="210"/><rect x="730" y="100" width="275" height="100"/><rect x="730" y="245" width="275" height="85"/>
+<path d="M275 150 H360 M275 285 H360 M645 155 H730 M867 200 V245" marker-end="url(#arrow)"/></g>
+<g font-size="15" font-weight="bold"><text x="45" y="128">01 / BACKEND MODULES</text><text x="45" y="269">02 / APPROVED ROOM</text><text x="377" y="139">03 / PREPARE BUNDLE</text><text x="747" y="128">04 / DOCKER SPACE</text><text x="747" y="274">05 / HOSTED VOICE</text></g>
+<g font-size="13"><text x="45" y="154">interrogation · realtime</text><text x="45" y="176">tools · package init</text><text x="45" y="295">index.html + public assets</text><text x="377" y="174">Dockerfile + Space metadata</text><text x="377" y="198">aiohttp-only requirements</text><text x="377" y="222">voice_agent/  [private]</text><text x="377" y="246">room/         [public]</text><text x="377" y="289">local assembly; no upload</text><text x="747" y="154">non-root process · port 7860</text><text x="747" y="177">/api/case · /static/ · /ws</text><text x="747" y="298">HF_TOKEN via Space secret</text></g>
+<path d="M30 365 H1005" stroke="#23445b"/><text x="30" y="392" font-size="13">VERIFICATION: staged server startup + HTTP/source isolation + fake-voice WebSocket lifecycle</text><text x="30" y="415" font-size="12">BOUNDARY: desktop dependencies and coding-agent adapters are excluded from the bundle.</text>
+</g></svg>
