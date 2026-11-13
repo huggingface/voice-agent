@@ -45,6 +45,7 @@ class RealtimeSession:
         self.pending_notes: deque[tuple] = deque()  # (text, on_delivered, still_relevant, from_user), waiting for a quiet moment
         self.tool_outputs_waiting = 0  # tool results sent but not yet answered with response.create
         self._tasks: set[asyncio.Task] = set()
+        self._pending_tool_calls: set[str] = set()
         self._items: dict[str, dict] = {}  # recent assistant items, in speech order
         self._response_id = ""
         self._interrupted: deque[str] = deque(maxlen=128)
@@ -70,11 +71,19 @@ class RealtimeSession:
         return grant["connect_url"], {}  # the connect URL carries its own short-lived token
 
     async def run(self) -> None:
-        async with aiohttp.ClientSession() as http:
-            url, headers = await self.connect_url(http)
-            async with http.ws_connect(url, headers=headers, heartbeat=20) as ws:
-                await self._converse(ws)
-        self.ws = None
+        try:
+            async with aiohttp.ClientSession() as http:
+                url, headers = await self.connect_url(http)
+                async with http.ws_connect(url, headers=headers, heartbeat=20) as ws:
+                    await self._converse(ws)
+        finally:
+            self.ws = None
+            # Tool calls keep running: cancelling start_agent or continue_*_chat halfway (Pause closes the
+            # socket) could half-send an instruction. A result that comes back after this session has
+            # closed is dropped in _run_tool, so it never posts into a newly reconnected session.
+            self._pending_tool_calls = set()
+            self.tool_outputs_waiting = 0
+            self.responding = False
 
     async def _converse(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         self.ws = ws
@@ -175,7 +184,9 @@ class RealtimeSession:
             self.on_event("reply_started", self._response_id)
             self.on_event("speaking", None)
         elif t == "response.function_call_arguments.done":
-            task = asyncio.create_task(self._run_tool(ev["call_id"], ev["name"], ev.get("arguments", "{}")))
+            self._pending_tool_calls.add(ev["call_id"])
+            task = asyncio.create_task(self._run_tool(ev["call_id"], ev["name"], ev.get("arguments", "{}"),
+                                                      self.ws, self._pending_tool_calls))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         elif t == "response.done":
@@ -213,16 +224,27 @@ class RealtimeSession:
                          if i["response_id"] == item["response_id"] and i["text"])
         self.on_event("assistant_heard", {"response_id": item["response_id"], "text": reply})
 
-    async def _run_tool(self, call_id: str, name: str, arguments: str) -> None:
-        result = await self.tools.call(name, arguments)
-        await self.send({"type": "conversation.item.create", "item": {
-            "type": "function_call_output", "call_id": call_id, "output": json.dumps(result)}})
-        self.tool_outputs_waiting += 1
+    async def _run_tool(self, call_id: str, name: str, arguments: str, ws, pending_calls: set[str]) -> None:
+        """The socket and pending-call set belong to the requesting session."""
+        try:
+            result = await self.tools.call(name, arguments)
+            if self.ws is not ws or ws is None or ws.closed:
+                log.info("tool %s finished after its voice session closed; result dropped", name)
+                return
+            await self.send({"type": "conversation.item.create", "item": {
+                "type": "function_call_output", "call_id": call_id, "output": json.dumps(result)}})
+            # A socket send can yield while run() disconnects and reconnects.
+            # Only the session that received this output may count or flush it.
+            if self.ws is not ws or ws.closed:
+                return
+            self.tool_outputs_waiting += 1
+        finally:
+            pending_calls.discard(call_id)
         await self._flush()
 
     async def _flush(self) -> None:
         """Ask for a new response once it is our turn: after tool results or queued notes."""
-        if self.user_speaking or self.responding or self.ws is None:
+        if self.user_speaking or self.responding or self.ws is None or self._pending_tool_calls:
             return
         while self.pending_notes:
             note, on_delivered, still_relevant, from_user = self.pending_notes.popleft()

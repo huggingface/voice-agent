@@ -35,6 +35,10 @@ class SteeringUnsupported(RuntimeError):
     """Native mid-turn input is unavailable; the manager may interrupt instead."""
 
 
+class SteeringRequiresQueue(RuntimeError):
+    """The adapter cannot safely steer or interrupt; queue after the active turn."""
+
+
 class TurnEnded(RuntimeError):
     """A steering request raced with the end of its expected turn."""
 
