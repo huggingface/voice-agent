@@ -94,7 +94,7 @@ async def benchmark_voice(project, prompt=None):
     last_tool_response = 0
     transcript_chars = 0
 
-    def audio(pcm):
+    def audio(pcm, item_id="", content_index=0):
         if pcm and request_start is not None:
             metrics.setdefault("first_audio_s", round(time.perf_counter() - request_start, 3))
             if returned and response_index > last_tool_response and not app.session._pending_tool_calls:

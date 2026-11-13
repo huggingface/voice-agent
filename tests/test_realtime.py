@@ -45,7 +45,7 @@ def test_tool_call_and_notify():
         tools = Tools()
         shown = []
         tools.add("display", "show", {"type": "object"}, lambda text: shown.append(text) or {"shown": True})
-        session = RealtimeSession(f"ws://127.0.0.1:{port}/v1/realtime", None, tools, "be brief", on_audio=lambda b: None)
+        session = RealtimeSession(f"ws://127.0.0.1:{port}/v1/realtime", None, tools, "be brief", on_audio=lambda *args: None)
 
         async def notify_after_tool():
             while not shown:

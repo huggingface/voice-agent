@@ -21,17 +21,21 @@ log = logging.getLogger(__name__)
 # The GA and beta Realtime APIs name a few events differently; accept both.
 AUDIO_DELTA = {"response.output_audio.delta", "response.audio.delta"}
 TRANSCRIPT_DELTA = {"response.output_audio_transcript.delta", "response.audio_transcript.delta"}
+TRANSCRIPT_DONE = {"response.output_audio_transcript.done", "response.audio_transcript.done"}
+HEARD_TEXT_PREFIX = "heard_text_"
 
 
 class RealtimeSession:
     """One long-lived voice conversation.
 
-    on_audio(pcm16 bytes) plays assistant speech; on_event(kind, data) drives the face:
-    kinds are "listening", "barge_in", "speaking", "said" (text delta), "heard" (user text), "idle".
+    on_audio(pcm16 bytes, item_id, content_index) plays assistant speech; on_event(kind, data) drives the face:
+    Kinds include "reply_started" (response ID), "said" (text delta), "heard" (user text),
+    "assistant_heard" (corrected reply), and voice states. "barge_in" must clear
+    playback and return item truncations from Audio.clear(), or None when no player is attached.
     """
 
     def __init__(self, url: str, token: str | None, tools: Tools, instructions: str,
-                 on_audio: Callable[[bytes], None], on_event: Callable[[str, object], None] = lambda k, d: None,
+                 on_audio: Callable[[bytes, str, int], None], on_event: Callable[[str, object], object] = lambda k, d: None,
                  rate: int = 24000):
         self.url, self.token, self.tools, self.instructions = url, token, tools, instructions
         self.on_audio, self.on_event, self.rate = on_audio, on_event, rate
@@ -42,6 +46,10 @@ class RealtimeSession:
         self.tool_outputs_waiting = 0  # tool results sent but not yet answered with response.create
         self._tasks: set[asyncio.Task] = set()
         self._pending_tool_calls: set[str] = set()
+        self._items: dict[str, dict] = {}  # recent assistant items, in speech order
+        self._response_id = ""
+        self._interrupted: deque[str] = deque(maxlen=128)
+        self._playback_response_id = ""
 
     async def connect_url(self, http: aiohttp.ClientSession) -> tuple[str, dict]:
         """A ws(s)://…/v1/realtime URL is dialled directly. Any other URL is the hosted HF-voice
@@ -81,6 +89,10 @@ class RealtimeSession:
         self.ws = ws
         self.user_speaking = self.responding = False
         self.tool_outputs_waiting = 0
+        self._items.clear()
+        self._interrupted.clear()
+        self._response_id = ""
+        self._playback_response_id = ""
         await self.send({"type": "session.update", "session": {
             "type": "realtime",
             "instructions": self.instructions,
@@ -121,19 +133,55 @@ class RealtimeSession:
 
     async def handle(self, ev: dict) -> None:
         t = ev.get("type", "")
+        response_id = ev.get("response_id", self._response_id)
+        if t in AUDIO_DELTA | TRANSCRIPT_DELTA | TRANSCRIPT_DONE and response_id in self._interrupted:
+            return  # chunks already in flight must not refill a cleared speaker/bubble
         if t in AUDIO_DELTA:
-            self.on_audio(base64.b64decode(ev["delta"]))
+            if not self._playback_response_id or response_id != self._playback_response_id:
+                return
+            self._remember_item(ev.get("item_id", ""), response_id)
+            self.on_audio(base64.b64decode(ev["delta"]), ev.get("item_id", ""), ev.get("content_index", 0))
         elif t in TRANSCRIPT_DELTA:
-            self.on_event("said", ev.get("delta", ""))
+            item = self._remember_item(ev.get("item_id", ""), response_id)
+            delta = ev.get("delta", "")
+            separator = " " if delta and not item["text"] and any(
+                other is not item and other["response_id"] == response_id and other["text"]
+                for other in self._items.values()) else ""
+            item["text"] += delta
+            self.on_event("said", separator + delta)
+        elif t in TRANSCRIPT_DONE:
+            self._remember_item(ev.get("item_id", ""), response_id)["text"] = ev.get("transcript", "")
+        elif t == "response.output_item.added":
+            item = ev.get("item", {})
+            if item.get("role") == "assistant":
+                self._remember_item(item.get("id", ""), response_id)
         elif t == "input_audio_buffer.speech_started":
             self.user_speaking = True
-            self.on_event("barge_in", None)  # stop playback now; the server cancels the response
+            if self._response_id:
+                self._interrupted.append(self._response_id)
+            self._playback_response_id = ""
+            cuts = self.on_event("barge_in", None) or []  # atomically clear and snapshot speaker positions
+            for cut in cuts:
+                await self.send({"type": "conversation.item.truncate", **cut})
+            # The server also trims text that was still being synthesised.
+            # Read its authoritative copy after the playback corrections.
+            responses = list(dict.fromkeys(item["response_id"] for item in self._items.values()))[-2:]
+            request_ids = [cut["item_id"] for cut in cuts]
+            for item_id, item in self._items.items():
+                if item_id and item["response_id"] in responses:
+                    request_ids.append(item_id)
+            for item_id in dict.fromkeys(request_ids):
+                await self.send({"type": "conversation.item.retrieve", "item_id": item_id,
+                                 "event_id": HEARD_TEXT_PREFIX + item_id})
         elif t == "input_audio_buffer.speech_stopped":
             self.user_speaking = False
         elif t == "conversation.item.input_audio_transcription.completed":
             self.on_event("heard", ev.get("transcript", ""))
         elif t == "response.created":
             self.responding = True
+            self._response_id = ev.get("response", {}).get("id", "")
+            self._playback_response_id = self._response_id
+            self.on_event("reply_started", self._response_id)
             self.on_event("speaking", None)
         elif t == "response.function_call_arguments.done":
             self._pending_tool_calls.add(ev["call_id"])
@@ -143,10 +191,38 @@ class RealtimeSession:
             task.add_done_callback(self._tasks.discard)
         elif t == "response.done":
             self.responding = False
+            if ev.get("response", {}).get("id", self._response_id) == self._playback_response_id:
+                self._playback_response_id = ""
             self.on_event("idle", None)
             await self._flush()
+        elif t == "conversation.item.retrieved":
+            item = ev.get("item", {})
+            if item.get("role") == "assistant" and item.get("status") == "incomplete":
+                text = " ".join((part.get("transcript") or part.get("text") or "").strip()
+                                for part in item.get("content", []))
+                self._heard_text(item.get("id", ""), text.strip())
         elif t == "error":
-            log.warning("realtime error: %s", ev.get("error"))
+            error = ev.get("error", {})
+            event_id = error.get("event_id", "")
+            if error.get("type") == "conversation_item_not_found" and event_id.startswith(HEARD_TEXT_PREFIX):
+                self._heard_text(event_id[len(HEARD_TEXT_PREFIX):], "")
+            else:
+                log.warning("realtime error: %s", error)
+
+    def _remember_item(self, item_id: str, response_id: str) -> dict:
+        item = self._items.setdefault(item_id, {"response_id": response_id, "text": ""})
+        while len(self._items) > 128:
+            del self._items[next(iter(self._items))]
+        return item
+
+    def _heard_text(self, item_id: str, text: str) -> None:
+        item = self._items.get(item_id)
+        if item is None or item["text"].split() == text.split():
+            return
+        item["text"] = text
+        reply = " ".join(i["text"] for i in self._items.values()
+                         if i["response_id"] == item["response_id"] and i["text"])
+        self.on_event("assistant_heard", {"response_id": item["response_id"], "text": reply})
 
     async def _run_tool(self, call_id: str, name: str, arguments: str, ws, pending_calls: set[str]) -> None:
         """The socket and pending-call set belong to the requesting session."""
