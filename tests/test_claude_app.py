@@ -125,7 +125,7 @@ def make_app(tmp_path, both=False):
         "items": [], "activity": [], "errors": [], "pull_requests": [], "scope": "Claude"}))
     jobs = Mock(continue_session=AsyncMock(return_value={"job_id": "existing", "delivery": "queued"}),
                 start_agent=AsyncMock(return_value={"job_id": "new"}), get_status=AsyncMock(return_value={"agent": "claude"}),
-                stop_agent=AsyncMock())
+                stop_agent=AsyncMock(return_value={"job_id": "existing", "state": "disconnected"}))
     with patch("voice_agent.claude_context.ClaudeWorkContext", return_value=work):
         app = App("ws://unused", None, jobs=jobs, agents=["claude", "codex"], claude_app=True, codex_app=both)
     app.face.send = AsyncMock()
@@ -146,8 +146,8 @@ def test_selected_claude_chat_receives_followup_instead_of_new_chat(tmp_path):
         jobs.start_agent.assert_not_awaited()
         assert "click Send" in app.session.instructions
         stopped = await app.tools.call("stop_agent", {})
-        assert stopped["stopped"] is False
-        jobs.stop_agent.assert_not_awaited()
+        assert stopped["pending_instructions_cancelled"] and not stopped["desktop_work_stopped"]
+        jobs.stop_agent.assert_awaited_once_with("existing")
         jobs.continue_session.side_effect = RuntimeError("Unavailable")
         assert "error" in await app.tools.call("continue_claude_chat", {"text": "Retry"})
         jobs.start_agent.assert_not_awaited()
@@ -266,6 +266,38 @@ def test_cancel_while_waiting_does_not_send_or_interrupt_external_work(tmp_path)
             with pytest.raises(asyncio.CancelledError): await task
             inbox.assert_not_called()
     asyncio.run(run())
+
+
+def test_voice_stop_cancels_instruction_waiting_for_busy_claude_chat(tmp_path):
+    async def run():
+        store, session, _ = fixture_store(tmp_path)
+        store.live = Mock(return_value={"status": "busy"})
+        backend = ClaudeAppBackend(store)
+        backend.poll_seconds = 0.001
+        backend.interrupt = AsyncMock()
+        jobs = JobManager(tmp_path / "jobs", backends={"claude": lambda: backend})
+        app = App("ws://unused", None, jobs=jobs, agents=["claude"], claude_app=True)
+        app.face.send = AsyncMock()
+        app.work_contexts["claude"].read_chat = AsyncMock(return_value={
+            "thread_id": FIRST, "title": session["title"], "cwd": str(tmp_path), "chat_url": chat_url(FIRST)})
+        with patch("voice_agent.jobs.claude_app.open_url", AsyncMock()), \
+             patch("voice_agent.jobs.claude_app.PeerInbox") as inbox:
+            try:
+                result = await app.tools.call("continue_claude_chat", {"thread_id": FIRST, "text": "Create a PR"})
+                while "Waiting for the current Claude turn" not in (await jobs.events.get())["message"]:
+                    pass
+                await app.tools.call("queue_followup", {"text": "Then review it"})
+                stopped = await app.tools.call("stop_agent", {})
+                assert stopped["pending_instructions_cancelled"] and not stopped["desktop_work_stopped"]
+                status = await jobs.get_status(result["job_id"])
+                assert status["state"] == "disconnected" and status["queued"] == []
+                store.live.return_value = {"status": "idle"}
+                await asyncio.sleep(0.02)
+                inbox.assert_not_called()
+                backend.interrupt.assert_not_awaited()
+            finally:
+                await jobs.close()
+    asyncio.run(asyncio.wait_for(run(), 2))
 
 
 def test_new_chat_waits_for_user_send_then_tracks_desktop_id(tmp_path):

@@ -181,7 +181,8 @@ class App:
                 instructions += ("\nNew Claude Code tasks open with the prompt filled in; tell the user to click Send in Claude. "
                                  "Existing-chat instructions use Claude's native peer messaging and may require approval there. "
                                  "Report unconfirmed delivery honestly and never retry automatically. For Claude desktop, "
-                                 "questions, permissions, live steering and stopping are handled in Claude itself. "
+                                 "questions, permissions and live steering are handled in Claude itself. Voice Stop "
+                                 "cancels pending sends and monitoring; already-submitted work needs Stop in Claude. "
                                  "Do not claim the task has started before its desktop confirmation.")
         self.session = RealtimeSession(url, token, self.tools, instructions + "\n" + agents_note(self.agents),
                                        self._play, self._on_voice_event, rate)
@@ -330,7 +331,7 @@ class App:
                 jobs = JobManager()
         job_id = {"type": "string", "description": "Optional; defaults to the current job."}
 
-        async def start_agent(agent: str, task: str, cwd: str | None = None, new_chat: bool = False) -> dict:
+        async def start_in_context(agent: str, task: str, cwd: str | None, new_chat: bool) -> dict:
             if agent not in self.agents:
                 return {"error": f"{agent} is not installed on this machine", "installed": self.agents}
             selected_agent, selected_chat = self._desktop_selection()
@@ -342,7 +343,7 @@ class App:
                 selected_cwd = selected.get("cwd")
                 if cwd and selected_cwd and Path(cwd).expanduser().resolve() != Path(selected_cwd).expanduser().resolve():
                     raise ValueError("The folder differs from the selected chat; choose the correct chat or request a new one")
-                return await self._continue_chat(agent, task)
+                return await self._send_chat_instruction(agent, task, None)
             if agent in self.desktop_agents and self.current_job and not new_chat:
                 current = await jobs.get_status(self.current_job)
                 if current.get("agent") == agent:
@@ -355,6 +356,12 @@ class App:
                 self._select_chat(agent, None)
                 self.work_contexts[agent].invalidate()
             return result  # the face morphs on the job_started event
+
+        async def start_agent(agent: str, task: str, cwd: str | None = None, new_chat: bool = False) -> dict:
+            # Selection, routing and the resulting current job are one operation.
+            # An in-flight open_chat must finish before deciding to start fresh.
+            async with self._codex_selection_lock:
+                return await start_in_context(agent, task, cwd, new_chat)
 
         def pick(jid):
             return jid or self.current_job
@@ -398,7 +405,8 @@ class App:
             "type": "object", "properties": {"job_id": job_id}}, status)
         follow_args = {"type": "object", "required": ["text"], "properties": {"job_id": job_id, "text": {"type": "string"}}}
         self.tools.add("steer_agent", "Deliver an instruction into the job's current turn now (change of direction,"
-                       " 'stop doing X', 'actually do Y'). Edits so far are kept.", follow_args,
+                       " 'stop doing X', 'actually do Y'). Edits so far are kept. Codex desktop queues instead "
+                       "because it cannot safely target the expected turn; report delivery as queued.", follow_args,
                        lambda text, job_id=None: follow("steer_agent", text, job_id))
         self.tools.add("queue_followup", "Queue an instruction for after the job's current turn ('also, afterwards...').",
                        follow_args, lambda text, job_id=None: follow("queue_followup", text, job_id))
@@ -415,10 +423,14 @@ class App:
             if job_id is None and selected and selected_agent == "claude" and jid is None:
                 return {"stopped": False, "requires_user_action": "Use Stop in the Claude Code app"}
             if self.claude_app and (await jobs.get_status(jid)).get("agent") == "claude":
-                return {"stopped": False, "requires_user_action": "Use Stop in the Claude Code app"}
+                result = await jobs.stop_agent(jid)
+                return {**result, "pending_instructions_cancelled": True, "desktop_work_stopped": False,
+                        "note": "Cancelled pending voice instructions and stopped monitoring. Work already submitted "
+                                "may still run; use Stop in Claude Code to stop it. Any prefilled draft remains in Claude."}
             return await jobs.stop_agent(jid)
 
-        self.tools.add("stop_agent", "Stop a job. Confirm with the user first.", {
+        self.tools.add("stop_agent", "Stop a job. Confirm with the user first. For Claude desktop, cancels pending "
+                       "voice instructions and monitoring; already-submitted work must be stopped in Claude.", {
             "type": "object", "properties": {"job_id": job_id}}, stop)
         return jobs
 

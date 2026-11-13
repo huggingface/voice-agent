@@ -259,8 +259,10 @@ def test_briefing_reads_further_back_when_newest_turns_are_after_the_window():
             async def read(self, thread_id, limit, cursor=None, **kwargs):
                 reads.append(cursor)
                 turns = [turn("overnight", night)] if cursor else morning
+                if cursor:
+                    turns[0]["messages"][0]["text"] += " " + PR
                 return {"thread_id": thread_id, "title": "Port fix", "project": "voice", "chat_url": f"codex://threads/{thread_id}",
-                        "updated_at": now.isoformat(), "links": [], "live_status": None, "status_source": "saved_history_only",
+                        "updated_at": now.isoformat(), "links": [PR] if cursor else [], "live_status": None, "status_source": "saved_history_only",
                         "pending_questions": [], "turns": turns, "next_cursor": None if cursor else "older"}
 
         @asynccontextmanager
@@ -268,10 +270,17 @@ def test_briefing_reads_further_back_when_newest_turns_are_after_the_window():
             yield Reader()
 
         with patch("voice_agent.work_context.saved_chats", source), \
-             patch("voice_agent.work_context.local_now", return_value=now):
+             patch("voice_agent.work_context.local_now", return_value=now), \
+             patch("voice_agent.work_context.read_pull_request", AsyncMock(return_value={
+                 "url": PR, "verified": True, "state": "OPEN", "isDraft": False, "checks_status": "failing"})) as check:
             result = await WorkContext().briefing()
         assert reads == [None, "older"]  # one extra page, only because the 3 newest turns were all this morning
         assert [a["thread_id"] for a in result["activity"]] == [CHAT]
         assert result["activity"][0]["activity_evidence"][-1]["turn_id"] == "overnight"
+        check.assert_awaited_once_with(PR)
+        assert result["items"][0]["pull_request_urls"] == [PR]
+        assert result["items"][0]["priority"] == 1
+        assert result["pull_requests"][0]["url"] == PR and result["pull_requests"][0]["verified"]
+        assert result["pull_requests"][0]["checks_status"] == "failing"
 
     asyncio.run(run())

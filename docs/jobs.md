@@ -35,7 +35,9 @@ emits `job_waiting` and asks the user to click Send. It binds only a newly creat
 in that folder whose first prompt exactly matches the task; multiple matches fail rather than
 guess. It then monitors that session and preserves its desktop ID for later follow-ups. Oversized
 prompts fail rather than being silently truncated by the desktop link. Permissions/questions,
-live steering and stopping require Claude's own UI; voice stopping reports that limitation.
+live steering and stopping already-submitted work require Claude's own UI. Voice Stop cancels its
+pending sends and queued follow-ups through the manager's detach path; it leaves any prefilled draft
+in Claude and explains that already-submitted work may still run.
 Quitting voice detaches monitoring and does not stop or close Claude Desktop.
 
 These are private, version-dependent formats, verified against Claude Desktop 4.16336.0 / Code
@@ -289,7 +291,9 @@ The host has two separate calls:
 - `await manager.queue_followup(job_id, text)` preserves the active turn and queues the instruction
   for the next one. `send_followup` remains an internal compatibility alias for this behavior.
 - `await manager.steer_agent(job_id, text)` changes direction now. Codex uses `turn/steer`, with
-  `expectedTurnId` to protect against steering the wrong turn. Claude, OpenCode and Hermes interrupt
+  `expectedTurnId` to protect against steering the wrong turn. Codex desktop's private steering route
+  cannot enforce that ID, so `SteeringRequiresQueue` queues the instruction without steering or
+  interrupting a potentially newer typed turn and returns `delivery: queued`. Claude, OpenCode and Hermes interrupt
   the active turn and submit the correction as the next turn in the same session. Previously queued
   instructions remain behind that correction. If the turn finishes during steering, the correction
   starts normally instead. An idle job starts a turn; a still-connecting job asks the caller to retry

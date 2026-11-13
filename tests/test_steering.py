@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 from voice_agent.jobs import JobManager
 from voice_agent.jobs.backends import CodexBackend, SteeringUnsupported, TurnEnded
+from voice_agent.jobs.codex_app import CodexAppBackend
 
 
 class ControlledAgent:
@@ -37,6 +38,38 @@ class ControlledAgent:
 
     async def close(self):
         pass
+
+
+def test_codex_desktop_queues_steering_without_touching_a_newer_typed_turn(tmp_path):
+    async def run():
+        agent = ControlledAgent()
+        agent.turn = "voice-owned"
+        agent._running = True
+        agent.state = {"turns": [{"turnId": "newer-typed-turn", "status": "inProgress"}]}
+        agent._control = AsyncMock()
+        agent.steer = CodexAppBackend.steer.__get__(agent)
+        jobs = JobManager(tmp_path, backends={"codex": lambda: agent})
+        try:
+            jid = (await jobs.start_agent("codex", "initial"))["job_id"]
+            await agent.started.get()
+            await jobs.queue_followup(jid, "later")
+            receipt = await asyncio.wait_for(jobs.steer_agent(jid, "focus now"), 1)
+            assert receipt["delivery"] == "queued" and "intended turn" in receipt["note"]
+            assert agent.interrupts == 0 and len(agent.turns) == 1
+            agent._control.assert_not_awaited()
+            status = await jobs.get_status(jid)
+            assert status["queued"] == ["focus now", "later"]
+            row = next(line for line in reversed((await jobs.activity(jid))["lines"]) if line["text"] == "focus now")
+            assert row["delivery"] == "queued"
+            agent.finish.set()
+            await agent.started.get()
+            assert agent.turns[1] == ("focus now", "same-session")
+            agent.finish.set()
+            await agent.started.get()
+            assert agent.turns[2] == ("later", "same-session")
+        finally:
+            await jobs.close()
+    asyncio.run(asyncio.wait_for(run(), 3))
 
 
 def test_queue_native_steer_and_interrupt_continue(tmp_path):

@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .backends import BACKENDS, SteeringUnsupported, TurnEnded
+from .backends import BACKENDS, SteeringRequiresQueue, SteeringUnsupported, TurnEnded
 from .discovery import installed_agents
 from .trace import append_trace, plain, read_trace
 
@@ -284,6 +284,11 @@ class JobManager:
                     if native is None:
                         raise SteeringUnsupported("This backend needs interrupt and continue")
                     await native(text)
+                except SteeringRequiresQueue as exc:
+                    self._enqueue(job, text, input_id, first=True)
+                    self._input(job, text, input_id, "queued")
+                    return {"job_id": job_id, "input_id": input_id, "accepted": True, "delivery": "queued",
+                            "queued": len(job.queued), "note": str(exc)}
                 except SteeringUnsupported:
                     self._redirecting[job_id] = job.run_id
                     self._sent[input_id] = sent

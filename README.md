@@ -44,6 +44,8 @@ for this work"* and the instruction goes to that same chat, with its history and
 If it is still working, the instruction waits for its current turn to finish. Ask for a **separate
 new task** when you want a new chat. Reading other chats for a briefing does not change the selected
 target, and a failed continuation never falls back to creating a new chat.
+Requests to steer Codex desktop work are queued for the next turn: its private steering route
+cannot enforce the intended turn ID, so voice reports queued delivery.
 
 Briefings inspect a bounded set of recent chats across projects. "Last night" means yesterday
 18:00 through today 06:00 in your computer's timezone. The recap distinguishes activity in that
@@ -99,8 +101,9 @@ Claude has a few differences: a **new task opens with its prompt filled in; clic
 to start it**. Existing-chat instructions use Claude's native cross-session messaging and may
 need approval in Claude. Busy chats finish their current turn first. Voice confirms receipt
 from the chat's transcript before reporting that the instruction started. If confirmation is
-unavailable, check the chat before retrying. Permissions, questions, live steering and stopping
-are handled in Claude itself. Quitting voice disconnects monitoring and leaves Claude's work running.
+unavailable, check the chat before retrying. Voice Stop cancels its pending instructions and disconnects
+monitoring. Work already submitted, permissions, questions and live steering are handled in Claude itself.
+Any prefilled draft remains in Claude. Quitting voice also leaves Claude's submitted work running.
 
 This adapter is experimental and uses Claude's private desktop metadata and local peer protocol;
 app updates may require changes. A separate Claude CLI install is not needed. Job history is

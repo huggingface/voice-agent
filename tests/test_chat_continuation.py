@@ -125,6 +125,40 @@ def test_switch_and_send_are_serialized_and_queue_targets_selection(tmp_path):
     asyncio.run(asyncio.wait_for(run(), 2))
 
 
+@pytest.mark.parametrize("has_previous_selection", [False, True])
+def test_start_waits_for_open_chat_before_choosing_its_target(tmp_path, has_previous_selection):
+    async def run():
+        app, work, jobs = make_app(tmp_path)
+        if has_previous_selection:
+            app.selected_codex_chat = await work.read_chat(FIRST)
+        opening, release = asyncio.Event(), asyncio.Event()
+        original = work.read_chat.side_effect
+
+        async def read(thread_id, **kwargs):
+            if thread_id == SECOND:
+                opening.set()
+                await release.wait()
+            return await original(thread_id, **kwargs)
+
+        work.read_chat.side_effect = read
+        with patch("voice_agent.app.asyncio.create_subprocess_exec", AsyncMock(return_value=Mock(wait=AsyncMock(return_value=0)))):
+            opened = asyncio.create_task(app.tools.call("open_codex_chat", {"thread_id": SECOND}))
+            await opening.wait()
+            instruction = asyncio.create_task(app.tools.call("start_agent", {"agent": "codex", "task": "Create its PR"}))
+            try:
+                await asyncio.sleep(0)
+                assert not instruction.done()
+                jobs.start_agent.assert_not_awaited()
+                jobs.continue_session.assert_not_awaited()
+            finally:
+                release.set()
+                await asyncio.gather(opened, instruction)
+        assert (await instruction)["thread_id"] == SECOND
+        jobs.continue_session.assert_awaited_once_with("codex", "Create its PR", SECOND, str(tmp_path))
+        jobs.start_agent.assert_not_awaited()
+    asyncio.run(asyncio.wait_for(run(), 2))
+
+
 def test_manager_attaches_once_and_preserves_session_and_folder(tmp_path):
     async def run():
         recorded, ready, finish = [], asyncio.Event(), asyncio.Event()

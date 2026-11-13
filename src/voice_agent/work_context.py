@@ -412,6 +412,7 @@ class WorkContext:
                             older = await reader.read(thread["id"], cursor=chat["next_cursor"], limit=8,
                                                       include_live=False, metadata=thread)
                             chat["older_turns"] = older["turns"]
+                            chat["links"] = list(dict.fromkeys(chat["links"] + older.get("links", [])))
                         return chat
                     except Exception as exc:
                         errors.append({"thread_id": thread["id"], "error": str(exc)[:200]})

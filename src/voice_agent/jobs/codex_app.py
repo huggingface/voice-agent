@@ -17,12 +17,11 @@ import struct
 import sys
 import uuid
 
-from .backends import CodexBackend, TurnEnded, _arguments, _public_text
+from .backends import CodexBackend, SteeringRequiresQueue, _arguments, _public_text
 
 VERSIONS = {
     "thread-owner-discovery": 1,
     "thread-follower-start-turn": 2,
-    "thread-follower-steer-turn": 1,
     "thread-follower-interrupt-turn": 4,
     "thread-follower-load-complete-history": 1,
     "thread-stream-following-changed": 1,
@@ -344,19 +343,10 @@ class CodexAppBackend:
             await emit("job_requests_resolved", "Answered in Codex", request_ids=list(resolved))
 
     async def steer(self, text):
-        if not self._running or not self.turn:
-            raise TurnEnded("Codex desktop turn already ended")
-        ident = str(uuid.uuid4())
-        restore = {"id": ident, "text": text, "cwd": self.state.get("cwd"),
-                   "context": {"workspaceRoots": [self.state.get("cwd")],
-                               "collaborationMode": self.state.get("latestCollaborationMode")}}
-        try:
-            await self._control("thread-follower-steer-turn", input=[{"type": "text", "text": text, "text_elements": []}],
-                                restoreMessage=restore, clientUserMessageId=ident)
-        except RuntimeError as exc:
-            if "active turn already ended" in str(exc):
-                raise TurnEnded(str(exc)) from exc
-            raise
+        # This private steering route selects the app's current turn, without
+        # enforcing an expected turn ID. A later typed turn must never receive
+        # a correction meant for the voice-owned turn.
+        raise SteeringRequiresQueue("Codex desktop cannot safely target the intended turn; queued for after the current turn")
 
     async def respond(self, request_id, response):
         req = self._requests.get(request_id)
