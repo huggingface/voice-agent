@@ -1055,6 +1055,7 @@ class App:
                 finally:
                     for t in tasks:
                         t.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
                     if self.jobs is not None:
                         await self.jobs.close()
                     await self.face.stop()

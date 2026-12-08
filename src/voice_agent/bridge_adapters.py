@@ -542,7 +542,9 @@ async def identify_opencode_session(
             raise ValueError(f"OpenCode server {url} does not own session {sid}")
         sess_resp.raise_for_status()
         sess_data = sess_resp.json() if sess_resp.content else {}
-        confirmed_sid = (sess_data.get("id") if isinstance(sess_data, dict) else None) or sid
+        if not isinstance(sess_data, dict) or sess_data.get("id") != sid:
+            raise ValueError("OpenCode server returned a session ID that does not match the requested session")
+        confirmed_sid = sid
         sess_cwd = (sess_data.get("directory") if isinstance(sess_data, dict) else None) or resolved_cwd
 
         return SessionIdentity(
@@ -672,6 +674,10 @@ class MailboxFallbackAdapter(BaseDeliveryAdapter):
         return {"alive": True, "state": "unknown", "status_source": "history_only"}
 
 
+class NativeRequestRejected(RuntimeError):
+    """An explicit native RPC error response, rather than lost delivery confirmation."""
+
+
 class CodexDaemonAdapter(BaseDeliveryAdapter):
     """Version-guarded Codex app-server daemon delivery over UDS WebSocket.
 
@@ -714,7 +720,7 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
                 if msg.get("id") == req_id and "method" not in msg:
                     if "error" in msg:
                         err = msg["error"]
-                        raise RuntimeError(f"Codex {method} failed: {err.get('message', err)}")
+                        raise NativeRequestRejected(f"Codex {method} failed: {err.get('message', err)}")
                     return msg.get("result") or {}
 
     async def _init_and_verify_loaded(self, ws) -> tuple[int, dict]:
@@ -827,11 +833,7 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
                             await self._rpc(ws, req_id + 1, "thread/unsubscribe",
                                             {"threadId": self.identity.session_id}, timeout=2.0)
         except Exception as exc:
-            if effectful_sent and (
-                isinstance(exc, (TimeoutError, ConnectionError, EOFError, OSError))
-                or "closed" in str(exc).lower()
-                or "timeout" in type(exc).__name__.lower()
-            ):
+            if effectful_sent and not isinstance(exc, NativeRequestRejected):
                 return {
                     "message_id": mid,
                     "delivery": "ambiguous",
@@ -1246,7 +1248,7 @@ class OpenCodeServerAdapter(BaseDeliveryAdapter):
                 "transport": "native_opencode_server",
                 "error": f"Could not connect to OpenCode server ({exc}); no message was sent.",
             }
-        except (TimeoutError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError, httpx.CloseError, ConnectionError, OSError) as exc:
+        except (TimeoutError, httpx.TransportError, ConnectionError, OSError) as exc:
             if effectful_sent:
                 return {
                     "message_id": mid,

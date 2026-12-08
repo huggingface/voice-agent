@@ -7,7 +7,7 @@ Attach one local `voice-agent` background process to an already-running **Codex*
 > **Note:** `voice-agent bridge` is on the draft/source branch (`ag/session-bridge`) and is **not** included in the published PyPI `0.1.1` package yet. Install from this source branch (or a local checkout):
 >
 > ```sh
-> uv tool install "git+https://github.com/huggingface/voice-agent@ag/session-bridge"
+> uv tool install --force "git+https://github.com/huggingface/voice-agent@ag/session-bridge"
 > ```
 
 Print the pasteable bootstrap prompt from any shell:

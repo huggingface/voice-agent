@@ -1246,7 +1246,7 @@ def spawn_background_daemon(
 BOOTSTRAP_PROMPT = """Attach this already-running coding session to voice-agent in the background (do not restart this session):
 
 1. Check if `voice-agent bridge --help` is available. Until this draft feature is in a released PyPI version (published 0.1.1 does NOT include `bridge`), install from the source/draft branch:
-   `uv tool install "git+https://github.com/huggingface/voice-agent@ag/session-bridge"` (or run from a local checkout).
+   `uv tool install --force "git+https://github.com/huggingface/voice-agent@ag/session-bridge"` (or run from a local checkout).
    Prerequisites: existing `uvx hf auth login` and normal OS microphone permission.
 2. Run: `voice-agent bridge attach`
    - For Codex/Claude, session identity is verified automatically (or pass `--agent codex|claude --session-id <id>`).
