@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VOICE-AGENT - PR #33 - ADD EXISTING-SESSION VOICE BRIDGE</title>
+<style>
+  @font-face { font-family: "Routed Gothic"; src: url("fonts/routed-gothic.ttf"); unicode-range: U+0000-0030, U+0032-FFFF; }
+  @font-face { font-family: "Routed Gothic Narrow"; src: url("fonts/routed-gothic-narrow.ttf"); unicode-range: U+0000-0030, U+0032-FFFF; }
+  @font-face { font-family: "Routed Gothic"; src: local("Helvetica Neue"), local("HelveticaNeue"), local("Arial"); unicode-range: U+0031; }
+  @font-face { font-family: "Routed Gothic Narrow"; src: local("Helvetica Neue"), local("HelveticaNeue"), local("Arial"); unicode-range: U+0031; }
+  @font-face { font-family: "Letter Gothic"; src: url("fonts/LetterGothicCode-R.ttf"); font-weight: 400; }
+  @font-face { font-family: "Letter Gothic"; src: url("fonts/LetterGothicCode-B.ttf"); font-weight: 700; }
+
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+  :root {
+    --ink: #000000;
+    --paper: #ffffff;
+    --type: "Iowan Old Style", "Iowan", Georgia, serif;
+    --leroy: "Routed Gothic Narrow", "Routed Gothic", sans-serif;
+    --selectric: "Letter Gothic", "Courier", monospace;
+  }
+  @media print { :root { --paper: #ffffff; } }
+
+  .page {
+    position: relative;
+    width: 210mm;
+    height: 297mm;
+    margin: 0 auto;
+    padding: 9mm 15mm 0 16mm;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--type);
+    font-size: 8pt;
+    line-height: 1.33;
+    letter-spacing: 0.055em;
+    overflow: hidden;
+  }
+
+  .head { text-align: center; line-height: 1.32; }
+  .head .line1 { font-weight: 700; font-size: 8.6pt; letter-spacing: 0.07em; }
+  .head .tag { display: inline-block; background: var(--ink); color: var(--paper); padding: 0.25mm 1.8mm; font-size: 7.4pt; letter-spacing: 0.1em; vertical-align: 0.3pt; }
+  .head .line2 { font-weight: 700; font-size: 8.4pt; letter-spacing: 0.07em; margin-top: 1mm; }
+  .rule { height: 0; border-top: 1.5pt solid var(--ink); margin: 1.5mm -2mm 0; }
+
+  .foot { position: absolute; left: 16mm; right: 15mm; bottom: 8mm; }
+  .foot .rule { margin: 0 -2mm 1.6mm; }
+  .foot .meta { text-align: center; font-size: 7.7pt; letter-spacing: 0.05em; }
+
+  .para { display: grid; grid-template-columns: 11mm 1fr; position: relative; margin-top: 2.6mm; }
+  .para .num { letter-spacing: 0.08em; }
+  .para h2, .para h3 { margin: 0 0 0.7mm; font: inherit; font-weight: 400; letter-spacing: 0.08em; }
+  .para h3 { text-decoration: underline; text-underline-offset: 1.6pt; text-decoration-thickness: 0.5pt; letter-spacing: 0.05em; }
+  .para p { margin: 0 0 0.9mm; text-indent: 7mm; text-align: left; }
+  .para p.flush { text-indent: 0; }
+  .changebar { position: absolute; left: -7mm; width: 1.3mm; background: var(--ink); }
+
+  figure { margin: 2mm 0 0; }
+  figure svg { display: block; width: 100%; height: auto; }
+  figcaption { text-align: center; margin-top: 0.7mm; letter-spacing: 0.06em; font-size: 7.9pt; }
+  figcaption .n { margin-right: 2.5mm; }
+
+  svg text { font-family: var(--leroy); fill: var(--ink); letter-spacing: 0.03px; }
+  svg .t      { fill: none; stroke: var(--ink); stroke-width: 0.17; stroke-linecap: round; }
+  svg .w      { fill: none; stroke: var(--ink); stroke-width: 0.24; stroke-linejoin: round; }
+  svg .wa     { fill: none; stroke: var(--ink); stroke-width: 0.24; stroke-linejoin: round; marker-end: url(#nh-arrow); }
+  svg .wa-h   { fill: none; stroke: var(--ink); stroke-width: 0.50; stroke-linejoin: round; marker-end: url(#nh-arrow); }
+  svg .da     { fill: none; stroke: var(--ink); stroke-width: 0.22; stroke-dasharray: 1.4 0.9; stroke-linejoin: round; marker-end: url(#nh-arrow); }
+  svg .box-ex { fill: var(--paper); stroke: var(--ink); stroke-width: 0.25; }
+  svg .box-nw { fill: var(--paper); stroke: var(--ink); stroke-width: 0.50; }
+  svg .box-dp { fill: var(--paper); stroke: var(--ink); stroke-width: 0.25; stroke-dasharray: 0.7 0.6; }
+  svg .panel  { fill: none; stroke: var(--ink); stroke-width: 0.28; stroke-dasharray: 2 1; }
+  svg .tagbg  { fill: var(--ink); stroke: none; }
+  svg .tagtx  { font-size: 1.75px; fill: var(--paper); font-family: "Routed Gothic", sans-serif; }
+  svg .cbg    { fill: var(--paper); stroke: var(--ink); stroke-width: 0.30; }
+  svg .ctx    { font-size: 2.0px; fill: var(--ink); font-family: "Routed Gothic", sans-serif; }
+  svg .lbl    { font-size: 2.25px; }
+  svg .lbl-s  { font-size: 1.95px; }
+  svg .lbl-b  { font-size: 2.4px; font-family: "Routed Gothic", sans-serif; }
+  svg .code   { font-size: 2.3px; font-family: "Routed Gothic", sans-serif; }
+
+  .lower { display: grid; grid-template-columns: 1fr 64mm; column-gap: 5.5mm; margin-top: 3mm; }
+  .tcap { text-align: center; letter-spacing: 0.06em; margin: 0 0 0.8mm; font-size: 7.8pt; }
+  table { width: 100%; border-collapse: collapse; font-size: 7.2pt; line-height: 1.26; }
+  th, td { border: 0.6pt solid var(--ink); padding: 0.45mm 1.5mm; text-align: left; vertical-align: top; font-weight: 400; }
+  thead th { text-align: center; letter-spacing: 0.08em; padding: 0.5mm 1.5mm; }
+  td.v { white-space: nowrap; }
+
+  .notice { text-align: left; margin-bottom: 2mm; }
+  .notice .tag { display: block; text-align: center; letter-spacing: 0.16em; font-weight: 700; text-decoration: underline; text-underline-offset: 1.5pt; text-decoration-thickness: 0.6pt; margin-bottom: 0.7mm; }
+  .notice p { margin: 0; font-size: 7.3pt; line-height: 1.28; }
+
+  .card { border: 0.8pt solid var(--ink); font-family: var(--selectric); font-size: 7.0pt; line-height: 1.32; letter-spacing: 0; }
+  .card .bar { background: var(--ink); color: var(--paper); font-weight: 700; padding: 0.5mm 1.6mm; display: flex; justify-content: space-between; }
+  .card ol { list-style: none; margin: 0; padding: 0.8mm 1.6mm 1mm; }
+  .card li { display: grid; grid-template-columns: 3.1mm 1fr; white-space: pre; }
+
+  .tab { position: absolute; right: 0; top: 112mm; width: 8.5mm; height: 17mm; background: var(--ink); color: var(--paper);
+    font-family: "Routed Gothic", sans-serif; font-size: 8pt; letter-spacing: 0.08em; display: flex; align-items: center; justify-content: center; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="nh-arrow" viewBox="0 0 6 4" refX="5.5" refY="2" markerWidth="2.3" markerHeight="1.25" markerUnits="userSpaceOnUse" orient="auto" preserveAspectRatio="none"><path d="M0,0 L6,2 L0,4 Z" fill="#000"/></marker>
+  </defs>
+</svg>
+
+<div class="page">
+
+  <header class="head">
+    <div class="line1">VOICE-AGENT - PR #33 - <span class="tag">NEW FEATURE</span></div>
+    <div class="line2">ADD EXISTING-SESSION VOICE BRIDGE WITH CORRELATED Q&amp;A AND HISTORY SEARCH</div>
+    <div class="rule"></div>
+  </header>
+
+  <div class="tab">BRG</div>
+
+  <section class="para">
+    <div class="num">1</div>
+    <div>
+      <h2>INTRODUCTION.</h2>
+      <p>This change lets one local voice-agent daemon attach to an already-running Codex, Claude Code, or OpenCode session without restarting it or spawning a parallel resume copy. A coding session runs shell helpers over a private Unix socket while voice routes spoken replies, unsolicited instructions, and full read-only history search back to that exact bound session (figure 1).</p>
+    </div>
+  </section>
+
+  <!-- ===== FIGURE 1: ARCHITECTURE LAYOUT (BRG-501A) ===== -->
+  <figure>
+    <svg viewBox="0 0 180 86" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Session bridge architecture layout">
+
+      <!-- Region 1: Existing Coding Session (x=1..45; 12mm clear gutter to Region 2) -->
+      <rect class="panel" x="1" y="1.5" width="44" height="69.5"/>
+      <text class="lbl-s" x="2.8" y="4.8">RUNNING CODING SESSION</text>
+
+      <rect class="box-ex" x="3.5" y="7.5" width="39" height="9.5"/>
+      <text class="lbl" x="23" y="11.3" text-anchor="middle">EXISTING SHELL TOOL</text>
+      <text class="lbl-s" x="23" y="14.7" text-anchor="middle">NO RESTART OR MCP NEEDED</text>
+
+      <!-- Callout 1: CLI helper -->
+      <rect class="box-nw" x="3.5" y="21.5" width="39" height="13.2"/>
+      <rect class="tagbg" x="34.7" y="21.5" width="7.8" height="3.1"/>
+      <text class="tagtx" x="38.6" y="23.7" text-anchor="middle">NEW</text>
+      <text class="lbl" x="20.5" y="25.6" text-anchor="middle">BRIDGE CLI</text>
+      <text class="lbl-s" x="23" y="29.0" text-anchor="middle">ATTACH / UPDATE / ASK</text>
+      <text class="lbl-s" x="23" y="32.2" text-anchor="middle">POLL / STATUS / CONFIG</text>
+      <g transform="translate(4.8 22.8)"><circle class="cbg" r="2.0"/><text class="ctx" y="0.7" text-anchor="middle">1</text></g>
+
+      <rect class="box-ex" x="3.5" y="39.2" width="39" height="12.2"/>
+      <text class="lbl" x="23" y="43.2" text-anchor="middle">NATIVE LIVE ENDPOINTS</text>
+      <text class="lbl-s" x="23" y="46.4" text-anchor="middle">CODEX WS / CLAUDE PEER</text>
+      <text class="lbl-s" x="23" y="49.4" text-anchor="middle">OPENCODE HTTP (PORT)</text>
+
+      <!-- Drum: Saved transcripts -->
+      <path class="box-ex" d="M6.5,57.2 L6.5,67.0 A16.5,1.8 0 0 0 39.5,67.0 L39.5,57.2"/>
+      <ellipse class="box-ex" cx="23" cy="57.2" rx="16.5" ry="1.8"/>
+      <text class="lbl-s" x="23" y="62.2" text-anchor="middle">SAVED TRANSCRIPTS</text>
+      <text class="lbl-s" x="23" y="65.4" text-anchor="middle">JSONL / ROLLOUT / API</text>
+
+      <!-- Region 2: Singleton Bridge Daemon (x=57..127; 10mm clear gutter to Region 3) -->
+      <rect class="panel" x="57" y="1.5" width="70" height="69.5"/>
+      <text class="lbl-s" x="58.8" y="4.8">BRIDGE LAYER (SINGLETON DAEMON)</text>
+
+      <!-- Callout 2: SingletonLock + AudioOwnerLock -->
+      <rect class="box-nw" x="59.8" y="7.5" width="31" height="10.5"/>
+      <rect class="tagbg" x="83.0" y="7.5" width="7.8" height="3.1"/>
+      <text class="tagtx" x="86.9" y="9.7" text-anchor="middle">NEW</text>
+      <text class="lbl" x="72.5" y="11.7" text-anchor="middle">MIC + DAEMON LOCK</text>
+      <text class="lbl-s" x="75.3" y="15.2" text-anchor="middle">GLOBAL AUDIO OWNER</text>
+      <g transform="translate(61.1 8.8)"><circle class="cbg" r="2.0"/><text class="ctx" y="0.7" text-anchor="middle">2</text></g>
+
+      <!-- Drum: Lock + Settings -->
+      <path class="box-nw" d="M97.2,9.8 L97.2,17.0 A13.5,1.5 0 0 0 124.2,17.0 L124.2,9.8"/>
+      <ellipse class="box-nw" cx="110.7" cy="9.8" rx="13.5" ry="1.5"/>
+      <text class="lbl-s" x="110.7" y="13.8" text-anchor="middle">AUDIO/DAEMON.LOCK</text>
+      <text class="lbl-s" x="110.7" y="16.5" text-anchor="middle">+ SETTINGS.JSON</text>
+
+      <!-- Callout 3: SessionBridge -->
+      <rect class="box-nw" x="59.8" y="21.8" width="64.4" height="12.8"/>
+      <rect class="tagbg" x="116.4" y="21.8" width="7.8" height="3.1"/>
+      <text class="tagtx" x="120.3" y="24.0" text-anchor="middle">NEW</text>
+      <text class="lbl" x="89.5" y="26.0" text-anchor="middle">SESSIONBRIDGE (BRIDGE.PY)</text>
+      <text class="lbl-s" x="92" y="29.4" text-anchor="middle">0600 UDS + IN-FLIGHT DEDUP</text>
+      <text class="lbl-s" x="92" y="32.4" text-anchor="middle">QUESTION_ID FUTURES - MAILBOX</text>
+      <g transform="translate(61.1 23.1)"><circle class="cbg" r="2.0"/><text class="ctx" y="0.7" text-anchor="middle">3</text></g>
+
+      <!-- Callout 4: Bridge Adapters -->
+      <rect class="box-nw" x="59.8" y="39.2" width="64.4" height="12.2"/>
+      <rect class="tagbg" x="116.4" y="39.2" width="7.8" height="3.1"/>
+      <text class="tagtx" x="120.3" y="41.4" text-anchor="middle">NEW</text>
+      <text class="lbl" x="89.5" y="43.2" text-anchor="middle">BRIDGE_ADAPTERS.PY</text>
+      <text class="lbl-s" x="92" y="46.4" text-anchor="middle">EXACT ID - AMBIGUOUS SENDS</text>
+      <text class="lbl-s" x="92" y="49.4" text-anchor="middle">RECEIPTS - MAILBOX FALLBACK</text>
+      <g transform="translate(61.1 40.5)"><circle class="cbg" r="2.0"/><text class="ctx" y="0.7" text-anchor="middle">4</text></g>
+
+      <!-- Callout 5: History Reader -->
+      <rect class="box-nw" x="59.8" y="55.8" width="64.4" height="12.4"/>
+      <rect class="tagbg" x="116.4" y="55.8" width="7.8" height="3.1"/>
+      <text class="tagtx" x="120.3" y="58.0" text-anchor="middle">NEW</text>
+      <text class="lbl" x="89.5" y="59.8" text-anchor="middle">BRIDGE_HISTORY.PY</text>
+      <text class="lbl-s" x="92" y="63.0" text-anchor="middle">THREAD IO - FULL CHAIN + SEARCH</text>
+      <text class="lbl-s" x="92" y="66.0" text-anchor="middle">CHRONOLOGICAL MERGE - CHUNKS</text>
+      <g transform="translate(61.1 57.1)"><circle class="cbg" r="2.0"/><text class="ctx" y="0.7" text-anchor="middle">5</text></g>
+
+      <!-- Region 3: Voice-Agent Core (x=137..179) -->
+      <rect class="panel" x="137" y="1.5" width="42" height="69.5"/>
+      <text class="lbl-s" x="138.8" y="4.8">VOICE-AGENT CORE</text>
+
+      <!-- Callout 6: App.py MOD -->
+      <rect class="box-nw" x="139.8" y="14.5" width="36.4" height="15.2"/>
+      <rect class="tagbg" x="168.4" y="14.5" width="7.8" height="3.1"/>
+      <text class="tagtx" x="172.3" y="16.7" text-anchor="middle">MOD</text>
+      <text class="lbl" x="155" y="19.0" text-anchor="middle">APP.PY</text>
+      <text class="lbl-s" x="158" y="22.3" text-anchor="middle">ATTACHED TOOLS</text>
+      <text class="lbl-s" x="158" y="25.2" text-anchor="middle">NO START_AGENT</text>
+      <text class="lbl-s" x="158" y="28.0" text-anchor="middle">PAUSE/QUIT CANCEL</text>
+      <g transform="translate(141.1 15.8)"><circle class="cbg" r="2.0"/><text class="ctx" y="0.7" text-anchor="middle">6</text></g>
+
+      <rect class="box-nw" x="139.8" y="36.2" width="36.4" height="13.2"/>
+      <rect class="tagbg" x="168.4" y="36.2" width="7.8" height="3.1"/>
+      <text class="tagtx" x="172.3" y="38.4" text-anchor="middle">MOD</text>
+      <text class="lbl" x="155" y="40.4" text-anchor="middle">REALTIME.PY</text>
+      <text class="lbl-s" x="158" y="43.8" text-anchor="middle">CONNECTED EVENTS</text>
+      <text class="lbl-s" x="158" y="47.0" text-anchor="middle">STILL_RELEVANT()</text>
+
+      <rect class="box-ex" x="139.8" y="55.8" width="36.4" height="12.4"/>
+      <text class="lbl" x="158" y="60.0" text-anchor="middle">AUDIO + FACE</text>
+      <text class="lbl-s" x="158" y="63.2" text-anchor="middle">MIC AEC3 + BUBBLES</text>
+      <text class="lbl-s" x="158" y="66.2" text-anchor="middle">/ACTIVITY CONSOLE</text>
+
+      <!-- Wires (clean gutters: x=45..57 and x=127..137) -->
+      <line class="wa-h" x1="23" y1="17.0" x2="23" y2="21.0"/>
+      <line class="wa-h" x1="42.5" y1="28.2" x2="59.3" y2="28.2"/>
+      <text class="lbl-s" x="51" y="26.8" text-anchor="middle">UDS</text>
+      <line class="wa-h" x1="90.8" y1="13.0" x2="96.7" y2="13.0"/>
+      <line class="wa-h" x1="92" y1="34.6" x2="92" y2="38.7"/>
+      <line class="wa-h" x1="59.8" y1="45.3" x2="43.0" y2="45.3"/>
+      <text class="lbl-s" x="51" y="43.9" text-anchor="middle">PUSH</text>
+      <line class="da" x1="39.5" y1="62.0" x2="59.3" y2="62.0"/>
+      <text class="lbl-s" x="51" y="60.6" text-anchor="middle">READ</text>
+
+      <!-- SessionBridge <-> App.py (clean separate y coordinates) -->
+      <line class="wa-h" x1="124.2" y1="24.2" x2="139.3" y2="24.2"/>
+      <line class="wa-h" x1="139.8" y1="27.8" x2="124.7" y2="27.8"/>
+      <!-- History reader -> Audio+Face /activity console (straight horizontal dashed wire, zero crossing!) -->
+      <line class="da" x1="124.2" y1="62.0" x2="139.3" y2="62.0"/>
+      <text class="lbl-s" x="132" y="60.6" text-anchor="middle">TRACE</text>
+      <!-- App.py -> RealtimeSession -> Audio+Face -->
+      <line class="wa" x1="158" y1="29.7" x2="158" y2="35.7"/>
+      <line class="wa" x1="158" y1="49.4" x2="158" y2="55.3"/>
+
+      <!-- Legend bar -->
+      <rect class="box-ex" x="1" y="73.5" width="178" height="9.4"/>
+      <text class="lbl-s" x="3.2" y="77.0">LEGEND:</text>
+      <rect class="box-ex" x="17.5" y="75.2" width="5.5" height="2.4"/><text class="lbl-s" x="24.5" y="77.2">EXISTING</text>
+      <rect class="box-nw" x="42" y="75.2" width="5.5" height="2.4"/><text class="lbl-s" x="49" y="77.2">NEW / MOD</text>
+      <rect class="box-dp" x="69" y="75.2" width="5.5" height="2.4"/><text class="lbl-s" x="76" y="77.2">DEP / HIDDEN</text>
+      <line class="wa" x1="101.5" y1="76.4" x2="109.5" y2="76.4"/><text class="lbl-s" x="111" y="77.2">EXISTING FLOW</text>
+      <line class="wa-h" x1="139.5" y1="76.4" x2="147.5" y2="76.4"/><text class="lbl-s" x="149" y="77.2">NEW FLOW</text>
+
+      <line class="da" x1="17.5" y1="80.6" x2="25.5" y2="80.6"/><text class="lbl-s" x="27" y="81.4">READ / SIGNAL</text>
+      <path class="box-ex" d="M58.5,79.5 L58.5,81.6 A2.4,0.5 0 0 0 63.3,81.6 L63.3,79.5"/><ellipse class="box-ex" cx="60.9" cy="79.5" rx="2.4" ry="0.5"/><text class="lbl-s" x="65" y="81.4">STORAGE DRUM</text>
+      <g transform="translate(97.5 80.5)"><circle class="cbg" r="1.6"/><text class="ctx" y="0.6" text-anchor="middle" style="font-size:1.7px">1</text></g><text class="lbl-s" x="100.5" y="81.4">WALKTHROUGH CALLOUT (SECTION 2)</text>
+
+      <text class="code" x="178.8" y="85.4" text-anchor="end">BRG-501A</text>
+    </svg>
+    <figcaption><span class="n">Figure 1.</span>Existing-Session Voice Bridge Layout and Boundaries</figcaption>
+  </figure>
+
+  <section class="para">
+    <div class="num">2</div>
+    <div>
+      <h2>HOW IT WORKS.</h2>
+      <p>The pasted prompt runs BRIDGE CLI (1) through the session's shell tool. SINGLETONLOCK (2) ensures one daemon opens the microphone before SESSIONBRIDGE (3) exposes its 0600 Unix socket and registers exact session identity. Voice instructions route through BRIDGE_ADAPTERS (4) to verified live endpoints or the cooperative mailbox, while BRIDGE_HISTORY (5) reads full saved transcripts and APP.PY (6) exposes attached-only tools.</p>
+    </div>
+  </section>
+
+  <section class="para">
+    <div class="changebar" style="top:0.3mm; height:6.8mm"></div>
+    <div class="num">2.1</div>
+    <div>
+      <h3>Correlated Questions and Non-Parallel Attach.</h3>
+      <p class="flush">Every ask call binds a unique question_id Future and passes still_relevant() into RealtimeSession.notify so cancellations suppress stale speech. Codex checks thread/loaded/list before thread/resume; missing live owners degrade to mailbox_only (figure 2).</p>
+    </div>
+  </section>
+
+  <!-- ===== FIGURE 2: SEQUENCE + HISTORY DETAIL (BRG-502A) ===== -->
+  <figure>
+    <svg viewBox="0 0 180 54" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Question correlation sequence and history detail">
+      <text class="lbl-b" x="2" y="3.2">CORRELATED Q&amp;A, PUSH AND DETACH</text>
+      <text class="lbl-s" x="13" y="7.6" text-anchor="middle">CODING CLI</text>
+      <text class="lbl-s" x="46" y="7.6" text-anchor="middle">BRIDGE.PY</text>
+      <text class="lbl-s" x="79" y="7.6" text-anchor="middle">VOICE / APP</text>
+      <text class="lbl-s" x="108" y="7.6" text-anchor="middle">USER</text>
+
+      <line class="w" x1="13" y1="8.8" x2="13" y2="51.2"/>
+      <line class="w" x1="46" y1="8.8" x2="46" y2="48.5"/>
+      <line class="w" x1="79" y1="8.8" x2="79" y2="44.5"/>
+      <line class="w" x1="108" y1="8.8" x2="108" y2="44.5"/>
+
+      <!-- Step 1: attach -->
+      <line class="wa-h" x1="13" y1="13.2" x2="45.5" y2="13.2"/>
+      <text class="lbl-s" x="29.5" y="12.0" text-anchor="middle">ATTACH (EXACT ID)</text>
+      <line class="da" x1="46" y1="17.2" x2="13.5" y2="17.2"/>
+      <text class="lbl-s" x="29.5" y="16.0" text-anchor="middle">BRIDGE_ID + TOKEN</text>
+
+      <!-- Step 2: ask -> speak -> answer -->
+      <line class="wa-h" x1="13" y1="22.4" x2="45.5" y2="22.4"/>
+      <text class="lbl-s" x="29.5" y="21.2" text-anchor="middle">ASK "GREEN OR RED?"</text>
+      <line class="wa-h" x1="46" y1="24.6" x2="78.5" y2="24.6"/>
+      <text class="lbl-s" x="62.5" y="23.4" text-anchor="middle">NOTIFY (Q_ID)</text>
+      <line class="wa" x1="79" y1="26.6" x2="107.5" y2="26.6"/>
+      <text class="lbl-s" x="93.5" y="25.4" text-anchor="middle">SPEAKS</text>
+
+      <line class="wa" x1="108" y1="31.2" x2="79.5" y2="31.2"/>
+      <text class="lbl-s" x="93.5" y="30.0" text-anchor="middle">"GREEN"</text>
+      <line class="wa-h" x1="79" y1="33.2" x2="46.5" y2="33.2"/>
+      <text class="lbl-s" x="62.5" y="32.0" text-anchor="middle">ANSWER(Q_ID)</text>
+      <line class="wa-h" x1="46" y1="35.2" x2="13.5" y2="35.2"/>
+      <text class="lbl-s" x="29.5" y="34.0" text-anchor="middle">RETURN "GREEN"</text>
+
+      <!-- Step 3: unsolicited voice -> session -->
+      <line class="wa-h" x1="79" y1="40.6" x2="46.5" y2="40.6"/>
+      <text class="lbl-s" x="62.5" y="39.4" text-anchor="middle">SEND_TO_SESSION</text>
+      <line class="wa-h" x1="46" y1="42.6" x2="13.5" y2="42.6"/>
+      <text class="lbl-s" x="29.5" y="41.4" text-anchor="middle">PUSH OR MAILBOX</text>
+
+      <!-- Step 4: voice quit detaches cleanly; lifeline ends above note -->
+      <g class="w"><line x1="77.8" y1="43.3" x2="80.2" y2="45.7"/><line x1="77.8" y1="45.7" x2="80.2" y2="43.3"/></g>
+      <line class="da" x1="46" y1="48.2" x2="13.5" y2="48.2"/>
+      <text class="lbl-s" x="29.5" y="47.0" text-anchor="middle">QUIT -&gt; 503 DETACH</text>
+      <text class="lbl-s" x="79" y="49.2" text-anchor="middle">VOICE STOPS - CODING CONTINUES</text>
+
+      <!-- Divider + Detail A: Full History & Search -->
+      <line class="t" x1="117" y1="1" x2="117" y2="51.2"/>
+      <text class="lbl-b" x="120" y="3.2">DETAIL A: HISTORY &amp; SEARCH</text>
+
+      <rect class="box-nw" x="120" y="7.2" width="57" height="9.5"/>
+      <text class="lbl" x="148.5" y="11.2" text-anchor="middle">FULL SAVED HISTORY</text>
+      <text class="lbl-s" x="148.5" y="14.6" text-anchor="middle">PRE-ATTACH + LIVE (NO REASONING)</text>
+
+      <line class="wa-h" x1="133.2" y1="16.7" x2="133.2" y2="22.3"/>
+      <line class="wa-h" x1="163.8" y1="16.7" x2="163.8" y2="22.3"/>
+
+      <rect class="box-nw" x="120" y="22.8" width="26.5" height="10.2"/>
+      <text class="lbl-s" x="133.2" y="26.8" text-anchor="middle">GET_STATUS</text>
+      <text class="lbl-s" x="133.2" y="30.2" text-anchor="middle">N STEPS (CFG)</text>
+
+      <rect class="box-nw" x="150.5" y="22.8" width="26.5" height="10.2"/>
+      <text class="lbl-s" x="163.8" y="26.8" text-anchor="middle">SEARCH</text>
+      <text class="lbl-s" x="163.8" y="30.2" text-anchor="middle">CURSOR + REF</text>
+
+      <line class="wa-h" x1="163.8" y1="33.0" x2="163.8" y2="38.5"/>
+
+      <rect class="box-nw" x="120" y="39.0" width="57" height="10.4"/>
+      <text class="lbl-s" x="148.5" y="43.0" text-anchor="middle">READ_HISTORY (PAGE / AROUND_REF)</text>
+      <text class="lbl-s" x="148.5" y="46.6" text-anchor="middle">READ_MESSAGE (OFFSET / CHUNK)</text>
+
+      <text class="code" x="178.8" y="53.4" text-anchor="end">BRG-502A</text>
+    </svg>
+    <figcaption><span class="n">Figure 2.</span>Question Correlation Sequence and Full History Access Detail</figcaption>
+  </figure>
+
+  <div class="lower">
+    <div>
+      <section class="para" style="margin-top:0">
+        <div class="num">3</div>
+        <div><h2>DATA.</h2></div>
+      </section>
+      <div class="tcap">Table 1. Session Bridge Controls, Limits and Verification</div>
+      <table>
+        <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+        <tbody>
+          <tr><td>Bridge socket &amp; token mode</td><td class="v">0600 in 0700 dir</td></tr>
+          <tr><td>Recent steps default (persisted)</td><td class="v">8 (1 - 100)</td></tr>
+          <tr><td>History / search page size</td><td class="v">10 (1 - 50)</td></tr>
+          <tr><td>Message expansion chunk</td><td class="v">4000 chars (max 16000)</td></tr>
+          <tr><td>Ask timeout / mailbox poll wait</td><td class="v">300 s (max 1800) / 0 - 60 s</td></tr>
+          <tr><td>Native push modes</td><td class="v">Codex WS, Claude peer, OC port</td></tr>
+          <tr><td>Offline test suite (Playwright + wheel)</td><td class="v">125 passed, 0 failed</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <div class="notice">
+        <span class="tag">CAUTION</span>
+        <p>Sessions without a verified live owner fall back to mailbox_only and cannot wake an idle terminal. Spoken answers never approve native tool permissions.</p>
+      </div>
+      <div class="card">
+        <div class="bar"><span>ATTACH &amp; VERIFY</span><span>OPERATOR</span></div>
+        <ol>
+          <li><span>1</span><span>PROMPT - voice-agent bridge prompt</span></li>
+          <li><span>2</span><span>PASTE - into open Codex/Claude/OC</span></li>
+          <li><span>3</span><span>ATTACH - voice-agent bridge attach</span></li>
+          <li><span></span><span>√ MODE - native push or mailbox</span></li>
+          <li><span>4</span><span>ASK - voice-agent bridge ask "..."</span></li>
+          <li><span>5</span><span>QUIT - detaches; coding continues</span></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <footer class="foot">
+    <div class="rule"></div>
+    <div class="meta">PR #33 - ag/session-bridge - opened 8 Dec 2026 - last commit 8 Dec 2026 - 3 commits, +5384 / &minus;44</div>
+  </footer>
+
+</div>
+
+<script>
+  document.fonts.ready.then(() => {
+    const page = document.querySelector('.page')
+    const foot = page.querySelector('.foot')
+    let bottom = 0
+    for (const el of page.children) {
+      if (el === foot || el.classList.contains('tab')) continue
+      bottom = Math.max(bottom, el.getBoundingClientRect().bottom)
+    }
+    const free = (foot.getBoundingClientRect().top - bottom) * 25.4 / 96
+    document.documentElement.dataset.fit = free >= 0 ? `ok, ${free.toFixed(1)} mm free above the footer` : `OVERFLOW by ${(-free).toFixed(1)} mm`
+  })
+</script>
+</body>
+</html>
