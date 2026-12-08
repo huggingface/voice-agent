@@ -6,22 +6,28 @@
 // eyeBg: the map letter painted behind an eye (default '#', the body).
 const CHARS = {
   hug: {
-    // Hug, by hiring-cc: the 🤗 pose, hands wrapped round the front; the default (?mascot= / --mascot picks another)
-    name: 'Hugging Face', cell: [10, 10], eyes: 'k', arms: 'h',
-    pal: { '#': '#ffd21e', h: '#ff9d0b', k: '#3a3b45', c: '#ff9f6e' },
+    // Hug, the default (?mascot= / --mascot picks another): the 🤗 face with big shiny eyes, rosy cheeks and
+    // hugging hands. 'w' is the highlight in each eye, 'm' the resting smile; the talking mouth opens over it.
+    name: 'Hugging Face', cell: [9, 9], eyes: 'kw', arms: 'h',
+    pal: { '#': '#ffd21e', h: '#ff9d0b', k: '#3a3b45', w: '#fff4d6', c: '#ff8f78', m: '#3a3b45' },
     map: [
-      '.....########.....',
-      '...############...',
-      '..##############..',
-      '.###k########k###.',
-      '.###k########k###.',
-      '.#cc##########cc#.',
-      '.################.',
-      'hhh############hhh',
-      'hhhh##########hhhh',
-      '.hhh.########.hhh.',
+      '......########......',
+      '....############....',
+      '...##############...',
+      '..################..',
+      '..###kk######kk###..',
+      '..##kwkk####kwkk##..',
+      '.###kkkk####kkkk###.',
+      '.###kkkk####kkkk###.',
+      '.####kk######kk####.',
+      '.##################.',
+      '.#cc####m##m####cc#.',
+      'hhh######mm######hhh',
+      'hhhhh##########hhhhh',
+      'hhhhh.########.hhhhh',
+      '.hhh............hhh.',
     ],
-    mouth: { cx: 90, y: 60, shapes: [[30,  6],  [30,  10],  [34,  14],  [34,  18]], color: '#3a3b45' },
+    mouth: { cx: 90, y: 90, shapes: [[0, 0], [18, 9], [18, 14], [26, 18]], color: '#3a3b45' },
   },
   mumble: {
     // Mumble, by hiring-cc: a mint listener whose ears pop up when it is picked up
