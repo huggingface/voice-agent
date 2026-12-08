@@ -196,3 +196,50 @@ def test_reconnect_during_output_send_keeps_new_session_state(new_call_pending):
             assert new.sent[-1]["type"] == "response.create"
 
     asyncio.run(asyncio.wait_for(run(), 2))
+
+
+def test_user_agent_sent_on_load_balancer_and_websocket(monkeypatch):
+    async def run():
+        seen = []
+
+        async def session_post(request):
+            seen.append(("session", request.headers.get("User-Agent")))
+            return web.json_response({"state": "queued", "queue_id": "q1"})
+
+        async def queue_get(request):
+            seen.append(("queue", request.headers.get("User-Agent")))
+            return web.json_response({"connect_url": f"ws://127.0.0.1:{port}/v1/realtime"})
+
+        async def ws_handler(request):
+            seen.append(("ws", request.headers.get("User-Agent")))
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            await ws.close()
+            return ws
+
+        app = web.Application()
+        app.router.add_post("/session", session_post)
+        app.router.add_get("/queue/q1", queue_get)
+        app.router.add_get("/v1/realtime", ws_handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+
+        async def no_sleep(_seconds):
+            pass
+
+        monkeypatch.setattr("voice_agent.realtime.asyncio.sleep", no_sleep)
+        session = RealtimeSession(f"http://127.0.0.1:{port}", "tok", Tools(), "brief", on_audio=lambda *args: None)
+        try:
+            await asyncio.wait_for(session.run(), 5)
+        finally:
+            await runner.cleanup()
+        return seen
+
+    assert asyncio.run(run()) == [
+        ("session", "hf-voice-agent"),
+        ("queue", "hf-voice-agent"),
+        ("ws", "hf-voice-agent"),
+    ]

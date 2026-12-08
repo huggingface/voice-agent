@@ -23,6 +23,7 @@ AUDIO_DELTA = {"response.output_audio.delta", "response.audio.delta"}
 TRANSCRIPT_DELTA = {"response.output_audio_transcript.delta", "response.audio_transcript.delta"}
 TRANSCRIPT_DONE = {"response.output_audio_transcript.done", "response.audio_transcript.done"}
 HEARD_TEXT_PREFIX = "heard_text_"
+USER_AGENT = "hf-voice-agent"
 
 
 class RealtimeSession:
@@ -54,7 +55,9 @@ class RealtimeSession:
     async def connect_url(self, http: aiohttp.ClientSession) -> tuple[str, dict]:
         """A ws(s)://…/v1/realtime URL is dialled directly. Any other URL is the hosted HF-voice
         load balancer: POST /session for a per-session compute URL, waiting in its queue if full."""
-        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        headers = {"User-Agent": USER_AGENT}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
         if self.url.startswith(("ws://", "wss://")):
             return self.url, headers
         base = self.url.rstrip("/")
@@ -68,11 +71,11 @@ class RealtimeSession:
             await asyncio.sleep(2)
             async with http.get(f"{base}/queue/{grant['queue_id']}", headers=lb_headers) as r:
                 grant = await r.json()
-        return grant["connect_url"], {}  # the connect URL carries its own short-lived token
+        return grant["connect_url"], {"User-Agent": USER_AGENT}  # the connect URL carries its own short-lived token
 
     async def run(self) -> None:
         try:
-            async with aiohttp.ClientSession() as http:
+            async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as http:
                 url, headers = await self.connect_url(http)
                 async with http.ws_connect(url, headers=headers, heartbeat=20) as ws:
                     await self._converse(ws)
