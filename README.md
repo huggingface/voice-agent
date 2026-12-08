@@ -37,14 +37,14 @@ The mascot appears in the bottom-right corner of your screen (on macOS, grant mi
 
 ## Features & Controls
 
-- **Auto-mode coding jobs:** Claude Code, Codex, and OpenCode run with automatic permission review inside the job workspace (`~/.local/share/voice-agent/workspaces/`). When an agent still needs approval or has a question, **Allow** / **Deny** buttons appear in the mascot's speech bubble. See [`docs/jobs.md`](docs/jobs.md).
+- **Auto-mode coding jobs:** Claude Code, Codex, and OpenCode run with automatic permission review inside the job workspace (`~/.local/share/voice-agent/workspaces/`). Permission requests show **Allow** / **Deny** buttons in the speech bubble; answer agent questions by voice. See [`docs/jobs.md`](docs/jobs.md).
 - **Custom tools on the fly:** Ask the agent to create, update, or remove a tool. A coding job writes it following [`TOOLSKILL.md`](src/voice_agent/TOOLSKILL.md), and the voice agent can call it immediately once the job completes. Tools run locally without a sandbox, so ask only for what you need. See [`docs/user-tools.md`](docs/user-tools.md).
 - **Type, drop files, or interrupt:**
   - Start typing anywhere on the mascot to open a text bubble (`Enter` sends, `Shift+Enter` adds a line, `Esc` closes).
   - Drag and drop files onto the mascot to attach them to your next instruction.
   - Speak over the agent to interrupt it; unheard words are crossed out in the bubble and conversation history.
   - Right-click the mascot (or press `Esc`) for **Pause**, **Show Terminal**, **Show History**, and **Quit** — or just ask by voice.
-- **Codex & Claude desktop apps (macOS):** Pass `--codex-app` or `--claude-app` to route tasks into the native Codex or Claude desktop app, continue existing desktop chats, or ask *"What was I working on last night?"* for a voice briefing of recent chats and PR checks.
+- **Codex & Claude desktop apps (macOS):** Pass `--codex-app` or `--claude-app` to route tasks into the native Codex or Claude desktop app, continue existing desktop chats, or ask *"What was I working on last night?"* for a voice briefing of recent chats and PR checks. Open the target app first; new Claude tasks open as drafts, so click **Send** in Claude. Approvals and stopping submitted Claude work stay in Claude. These integrations use private app interfaces and can break after an app update; see [`docs/jobs.md`](docs/jobs.md).
 
 ## Options
 
@@ -53,7 +53,7 @@ The mascot appears in the bottom-right corner of your screen (on macOS, grant mi
 | `--mascot {hug,mumble,pip,hoot}` | Pick the default mascot (`hug` by default). |
 | `--size FLOAT` | Scale the mascot window (e.g. `1.5` or `0.7`). |
 | `--keyboard` | Show a small keyboard button under the mascot for click-to-type. |
-| `--codex-app` / `--claude-app` | Connect to the macOS Codex or Claude desktop app (`--claude-app-cli-fallback` falls back to CLI). |
+| `--codex-app` / `--claude-app` | Connect to the macOS Codex or Claude desktop app (experimental; open the app first). |
 | `--no-window` | Open the mascot in your default browser instead of a native frameless window. |
 | `--no-echo-cancellation` | Disable WebRTC acoustic echo cancellation (useful when wearing headphones). |
 | `--url URL` | Override the hosted HF-voice endpoint (or set `$HF_VOICE_URL`). |
