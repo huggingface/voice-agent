@@ -67,6 +67,12 @@ def test_installed_wheel_starts_with_either_command(wheel, tmp_path):
         out = subprocess.run([str(bin_dir / command), "--help"], cwd=tmp_path, capture_output=True, text=True)
         assert out.returncode == 0, out.stderr
         assert "Local voice agent" in out.stdout
+        bridge_help = subprocess.run([str(bin_dir / command), "bridge", "--help"], cwd=tmp_path, capture_output=True, text=True)
+        assert bridge_help.returncode == 0, bridge_help.stderr
+        assert "attach" in bridge_help.stdout and "ask" in bridge_help.stdout
+        bridge_prompt = subprocess.run([str(bin_dir / command), "bridge", "prompt"], cwd=tmp_path, capture_output=True, text=True)
+        assert bridge_prompt.returncode == 0, bridge_prompt.stderr
+        assert "voice-agent bridge attach" in bridge_prompt.stdout
 
 
 def test_only_a_pushed_tag_can_upload():
