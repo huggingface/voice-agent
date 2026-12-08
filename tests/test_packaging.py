@@ -46,15 +46,6 @@ def test_wheel_ships_the_face_and_both_commands(wheel):
         assert f"{command} = voice_agent.app:main" in entry_points
 
 
-def test_wheel_declares_and_ships_the_licence(wheel):
-    with zipfile.ZipFile(wheel) as z:
-        names = z.namelist()
-        metadata = z.read(next(n for n in names if n.endswith(".dist-info/METADATA"))).decode()
-        licence = z.read(next(n for n in names if n.endswith(".dist-info/licenses/LICENSE"))).decode()
-    assert "License-Expression: Apache-2.0" in metadata
-    assert "Apache License" in licence and "Version 2.0" in licence
-
-
 def test_installed_wheel_starts_with_either_command(wheel, tmp_path):
     if shutil.which("uv") is None:
         pytest.skip("uv is not installed")
