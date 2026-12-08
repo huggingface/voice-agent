@@ -58,3 +58,10 @@ def test_installed_wheel_starts_with_either_command(wheel, tmp_path):
         out = subprocess.run([str(bin_dir / command), "--help"], cwd=tmp_path, capture_output=True, text=True)
         assert out.returncode == 0, out.stderr
         assert "Local voice agent" in out.stdout
+
+
+def test_only_a_pushed_tag_can_upload():
+    # A manual run of the publish workflow can be dispatched against a version tag; it must stay build-only.
+    workflow = (ROOT / ".github/workflows/publish.yml").read_text()
+    publish_job = workflow.split("\n  publish:\n", 1)[1]
+    assert "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in publish_job

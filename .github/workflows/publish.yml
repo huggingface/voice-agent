@@ -39,8 +39,9 @@ jobs:
           path: dist/*
 
   publish:
-    # Manual runs build and check only; uploading needs a version tag.
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Only a pushed version tag uploads. A manual run builds and checks only, even when it is
+    # dispatched against a version tag.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     environment:
