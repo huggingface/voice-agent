@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "A local voice agent that starts and supervises coding agents (Claude Code, Codex, OpenCode)."
 readme = "README.md"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 keywords = ["voice", "agent", "speech-to-speech", "coding-agents", "realtime"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -41,7 +43,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/voice_agent", "tests", "README.md", "pyproject.toml"]
+include = ["src/voice_agent", "tests", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/voice_agent"]
