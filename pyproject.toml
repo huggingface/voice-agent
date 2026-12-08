@@ -1,9 +1,19 @@
 [project]
-name = "voice-agent"
+name = "hf-voice-agent"
 version = "0.1.0"
 description = "A local voice agent that starts and supervises coding agents (Claude Code, Codex, OpenCode)."
 readme = "README.md"
 requires-python = ">=3.11"
+keywords = ["voice", "agent", "speech-to-speech", "coding-agents", "realtime"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
 dependencies = [
     "aiohttp>=3.9",
     "claude-agent-sdk>=0.2.177",
@@ -14,7 +24,13 @@ dependencies = [
     "pywebview>=5.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/huggingface/voice-agent"
+Issues = "https://github.com/huggingface/voice-agent/issues"
+
 [project.scripts]
+# `hf-voice-agent` matches the distribution name, so `uvx hf-voice-agent` works without `--from`.
+hf-voice-agent = "voice_agent.app:main"
 voice-agent = "voice_agent.app:main"
 
 [dependency-groups]
@@ -23,6 +39,9 @@ dev = ["pytest>=8"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/voice_agent", "tests", "README.md", "pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/voice_agent"]

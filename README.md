@@ -11,10 +11,23 @@ One voice conversation stays open; coding jobs run in the background, and a fini
 You need [uv](https://docs.astral.sh/uv/), a Hugging Face login, and Claude Code installed and signed in.
 
 ```sh
-git clone https://github.com/huggingface/voice-agent && cd voice-agent
 uvx hf auth login        # once
+uvx hf-voice-agent
+```
+
+`uvx` downloads the [`hf-voice-agent`](https://pypi.org/project/hf-voice-agent/) package and runs it in its
+own environment. To keep it installed, use `uv tool install hf-voice-agent` or `pip install hf-voice-agent`,
+then start it with `hf-voice-agent` (or `voice-agent`; both are the same command).
+
+To run from a clone instead:
+
+```sh
+git clone https://github.com/huggingface/voice-agent && cd voice-agent
 uv run voice-agent
 ```
+
+The examples below use `uv run voice-agent` from a clone; with the package installed, replace that with
+`hf-voice-agent`.
 
 The HF mascot appears in the bottom right. Say *"Claude Code, make me a personal website"*, ask
 *"how is it going?"* while it works, and click **Allow** / **Deny** if it asks for permission.
