@@ -50,9 +50,50 @@ from .bridge_history import (
 log = logging.getLogger("voice_agent.bridge")
 
 DEFAULT_BRIDGE_DIR = Path("~/.local/share/voice-agent/bridge").expanduser()
+DEFAULT_AUDIO_LOCK = Path("~/.local/share/voice-agent/audio.lock").expanduser()
 BRIDGE_PROTOCOL_VERSION = 1
 MAX_QUESTION_TIMEOUT = 1800
 DEFAULT_QUESTION_TIMEOUT = 300
+
+
+def audio_lock_path(override: str | Path | None = None) -> Path:
+    if override is not None:
+        return Path(override).expanduser().resolve()
+    env_path = os.environ.get("VOICE_AGENT_AUDIO_LOCK")
+    if env_path:
+        return Path(env_path).expanduser().resolve()
+    return DEFAULT_AUDIO_LOCK.resolve()
+
+
+class AudioOwnerLock:
+    """Global per-user flock enforcing ONE microphone/speaker owner across standalone & bridge modes."""
+
+    def __init__(self, path: str | Path | None = None):
+        self.path = audio_lock_path(path)
+        self._fd: int | None = None
+
+    def acquire(self) -> None:
+        _ensure_private_dir(self.path.parent)
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise SingletonLockError(
+                "Another voice-agent process already owns the local microphone/speaker."
+            ) from None
+        self._fd = fd
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        os.fsync(fd)
+
+    def release(self) -> None:
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
 
 def bridge_dir(override: str | Path | None = None) -> Path:
@@ -207,7 +248,9 @@ class AttachedSession:
     mailbox: deque[dict] = field(default_factory=deque)
     mailbox_waiters: list[asyncio.Event] = field(default_factory=list)
     bridge_events: list[dict] = field(default_factory=list)
-    sent_messages: dict[str, dict] = field(default_factory=dict)
+    sent_messages: dict[str, tuple[str, dict]] = field(default_factory=dict)
+    inflight_messages: dict[str, tuple[str, asyncio.Future]] = field(default_factory=dict)
+    last_native_check: float = 0.0
 
     def enqueue_mailbox(self, item: dict) -> None:
         self.mailbox.append(item)
@@ -239,6 +282,8 @@ class SessionBridge:
         adapter_factory=None,
         history_factory=None,
         face_url: str = "",
+        liveness_interval: float = 2.0,
+        native_liveness_interval: float = 10.0,
     ):
         self.root = _ensure_private_dir(bridge_dir(root))
         self.settings = BridgeSettings(self.root)
@@ -252,6 +297,8 @@ class SessionBridge:
         self._on_face = on_face
         self._adapter_factory = adapter_factory
         self._history_factory = history_factory
+        self._liveness_interval = max(0.05, float(liveness_interval))
+        self._native_liveness_interval = max(0.05, float(native_liveness_interval))
 
         self.sessions: dict[str, AttachedSession] = {}
         self.active_bridge_id: str | None = None
@@ -263,6 +310,7 @@ class SessionBridge:
         self._started = False
         self._closing = False
         self.voice_connected = False
+        self.audio_active = False
 
     def _auth_ok(self, request, expected: str) -> bool:
         header = request.headers.get("Authorization", "")
@@ -372,12 +420,26 @@ class SessionBridge:
 
     async def _watch_liveness(self) -> None:
         while not self._closing:
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(self._liveness_interval)
+            now = time.monotonic()
             for bridge_id, sess in list(self.sessions.items()):
                 pid = sess.identity.pid
-                if pid is not None and not pid_matches(pid, sess.identity.proc_start):
-                    log.info("Attached session %s (pid=%s) exited; detaching and expiring questions.", bridge_id, pid)
-                    await self.detach_session(bridge_id, reason="session_exited")
+                if pid is not None:
+                    if not pid_matches(pid, sess.identity.proc_start):
+                        log.info("Attached session %s (pid=%s) exited; detaching and expiring questions.", bridge_id, pid)
+                        await self.detach_session(bridge_id, reason="session_exited")
+                elif sess.identity.delivery_mode in {"native_codex_daemon", "native_opencode_server"}:
+                    if now - sess.last_native_check < self._native_liveness_interval:
+                        continue
+                    sess.last_native_check = now
+                    try:
+                        # Bounded read-only probe; never starts or resumes a runtime.
+                        live = await asyncio.wait_for(sess.adapter.check_live(), timeout=3.0)
+                    except Exception:
+                        continue
+                    if live.get("alive") is False:
+                        log.info("Native session %s disappeared; detaching and expiring questions.", bridge_id)
+                        await self.detach_session(bridge_id, reason="session_exited")
 
     # ------------------------------------------------------------------
     # Session registration & lifecycle
@@ -609,6 +671,20 @@ class SessionBridge:
         })
         return {"question_id": question_id, "cancelled": True, "state": q.state}
 
+    def cancel_all_questions(self, *, reason: str = "voice_disconnected") -> int:
+        """Unblock all open ask waiters and suppress their stale spoken notes without stopping coding work."""
+        cancelled = 0
+        for q in list(self.questions.values()):
+            if not q.future.done():
+                q.state = reason
+                q.future.set_result({
+                    "question_id": q.question_id,
+                    "status": reason,
+                    "note": f"Voice unavailable ({reason}); ask the user in the terminal.",
+                })
+                cancelled += 1
+        return cancelled
+
     # ------------------------------------------------------------------
     # Voice -> Coding session (voice tools)
     # ------------------------------------------------------------------
@@ -669,37 +745,65 @@ class SessionBridge:
         if mode not in {"auto", "queue", "steer"}:
             raise ValueError("mode must be 'auto', 'queue', or 'steer'")
         sess = self._resolve_session(bridge_id)
+        mid = message_id or ("msg-" + uuid.uuid4().hex[:12])
 
-        # Reject duplicate blind retries of an already-submitted message_id.
-        if message_id and message_id in sess.sent_messages:
-            prior = sess.sent_messages[message_id]
+        # 1) Already completed message_id: reject conflicting text; share prior result on exact match.
+        if mid in sess.sent_messages:
+            prior_text, prior_result = sess.sent_messages[mid]
+            if prior_text != clean:
+                raise ValueError(f"Conflicting instruction text for already-submitted message_id {mid!r}.")
             return {
-                **prior,
+                **prior_result,
                 "duplicate_prevented": True,
                 "note": "This message_id was already submitted; not retrying blindly.",
             }
 
-        # Verify session PID hasn't died or been reused before sending.
+        # 2) In-flight reservation: concurrent equal-ID calls share ONE native send; conflicting text rejected.
+        if mid in sess.inflight_messages:
+            inflight_text, inflight_fut = sess.inflight_messages[mid]
+            if inflight_text != clean:
+                raise ValueError(f"Conflicting instruction text for in-flight message_id {mid!r}.")
+            prior_result = await asyncio.shield(inflight_fut)
+            return {
+                **prior_result,
+                "duplicate_prevented": True,
+                "shared_inflight": True,
+                "note": "Shared result of concurrent in-flight send for this message_id; no duplicate send.",
+            }
+
+        # Verify session PID hasn't died or been reused before reserving/sending.
         if sess.identity.pid is not None and not pid_matches(sess.identity.pid, sess.identity.proc_start):
             await self.detach_session(sess.bridge_id, reason="session_exited")
             return {
-                "message_id": message_id or ("msg-" + uuid.uuid4().hex[:12]),
+                "message_id": mid,
                 "delivery": "failed",
                 "error": "The attached coding session exited or its PID changed; no message was sent.",
             }
 
-        mid = message_id or ("msg-" + uuid.uuid4().hex[:12])
-        result = await sess.adapter.send(clean, mode=mode, message_id=mid)
-        result.setdefault("bridge_id", sess.bridge_id)
-        result.setdefault("session_id", sess.identity.session_id)
-        result.setdefault("agent", sess.identity.agent)
-        sess.sent_messages[mid] = result
-        sess.record_event(
-            kind="you", role="user", text=clean,
-            tool=f"send:{result.get('delivery', 'unknown')}",
-            ref=f"bridge:{mid}",
-        )
-        return result
+        # Synchronously reserve message_id BEFORE awaiting the adapter so concurrent calls cannot race.
+        loop = asyncio.get_running_loop()
+        inflight_fut = loop.create_future()
+        sess.inflight_messages[mid] = (clean, inflight_fut)
+        try:
+            result = await sess.adapter.send(clean, mode=mode, message_id=mid)
+            result.setdefault("bridge_id", sess.bridge_id)
+            result.setdefault("session_id", sess.identity.session_id)
+            result.setdefault("agent", sess.identity.agent)
+            sess.sent_messages[mid] = (clean, result)
+            sess.record_event(
+                kind="you", role="user", text=clean,
+                tool=f"send:{result.get('delivery', 'unknown')}",
+                ref=f"bridge:{mid}",
+            )
+            if not inflight_fut.done():
+                inflight_fut.set_result(result)
+            return result
+        except BaseException as exc:
+            if not inflight_fut.done():
+                inflight_fut.set_exception(exc)
+            raise
+        finally:
+            sess.inflight_messages.pop(mid, None)
 
     async def get_session_status(self, *, bridge_id: str | None = None, recent_steps: int | None = None) -> dict:
         sess = self._resolve_session(bridge_id)
@@ -803,13 +907,19 @@ class SessionBridge:
             return web.json_response({"error": "unauthorized"}, status=401)
         return web.json_response({
             "ok": True,
+            "bridge_listening": True,
             "protocol_version": BRIDGE_PROTOCOL_VERSION,
             "pid": os.getpid(),
             "proc_start": proc_start(os.getpid()),
             "active_bridge_id": self.active_bridge_id,
             "session_count": len(self.sessions),
             "voice_connected": self.voice_connected,
+            "audio_active": self.audio_active,
             "recent_steps_default": self.settings.recent_steps_default,
+            "readiness_note": (
+                "Local bridge socket is listening; voice_connected and audio_active report live "
+                "HF-voice endpoint and microphone stream state separately."
+            ),
         })
 
     async def _http_register(self, request):
@@ -887,7 +997,7 @@ class SessionBridge:
                 if done:
                     break
             result = pending.future.result()
-            status_code = 503 if result.get("status") == "voice_disconnected" else 200
+            status_code = 503 if result.get("status") in {"voice_disconnected", "voice_paused"} else 200
             return web.json_response(result, status=status_code)
         except (asyncio.CancelledError, ConnectionResetError):
             self.cancel_question(pending.question_id, reason="cancelled")
@@ -1038,9 +1148,11 @@ def _resolve_local_binding(root: Path, bridge_id: str | None = None, *, env: dic
             raise ValueError(f"Bridge binding not found for {bid}; run 'voice-agent bridge attach' first.")
         return json.loads(path.read_text(encoding="utf-8"))
 
-    # Match exact running session via ancestor PIDs or CODEX_THREAD_ID; never guess on ambiguity.
+    # Match exact running session via ancestor PIDs or exact session env var.
+    # NEVER fall back to a sole unrelated saved binding!
     ancestors = set(ancestor_pids())
     codex_tid = environ.get("CODEX_THREAD_ID") or environ.get("CODEX_SESSION_ID")
+    opencode_sid = environ.get("OPENCODE_SESSION_ID")
     matches = []
     for path in sorted(sdir.glob("br-*.json")):
         try:
@@ -1053,20 +1165,16 @@ def _resolve_local_binding(root: Path, bridge_id: str | None = None, *, env: dic
             continue
         if codex_tid and data.get("agent") == "codex" and data.get("session_id") == codex_tid:
             matches.append(data)
+            continue
+        if opencode_sid and data.get("agent") == "opencode" and data.get("session_id") == opencode_sid:
+            matches.append(data)
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
         raise ValueError("Multiple bridge bindings match this environment; pass --bridge-id explicitly.")
-    # Fallback ONLY if there is strictly one saved binding in this root AND its daemon is alive.
-    all_saved = []
-    for path in sorted(sdir.glob("br-*.json")):
-        with contextlib.suppress(OSError, ValueError):
-            all_saved.append(json.loads(path.read_text(encoding="utf-8")))
-    if len(all_saved) == 1:
-        return all_saved[0]
     raise ValueError(
-        "Cannot unambiguously identify which attached session to use. "
-        "Pass --bridge-id <id> (printed by 'voice-agent bridge attach')."
+        "No attached session matches this caller's PID or session ID. "
+        "Refusing to select another session's saved binding; pass --bridge-id <id> explicitly."
     )
 
 
@@ -1137,15 +1245,18 @@ def spawn_background_daemon(
 
 BOOTSTRAP_PROMPT = """Attach this already-running coding session to voice-agent in the background (do not restart this session):
 
-1. Check if `voice-agent` is installed; if missing, install it with `uv tool install hf-voice-agent` (requires existing `uvx hf auth login` and OS microphone permission).
+1. Check if `voice-agent bridge --help` is available. Until this draft feature is in a released PyPI version (published 0.1.1 does NOT include `bridge`), install from the source/draft branch:
+   `uv tool install "git+https://github.com/huggingface/voice-agent@ag/session-bridge"` (or run from a local checkout).
+   Prerequisites: existing `uvx hf auth login` and normal OS microphone permission.
 2. Run: `voice-agent bridge attach`
-   (If you are in OpenCode started with `--port`, pass `--agent opencode --opencode-url http://127.0.0.1:<port> --session-id <id>`.)
+   - For Codex/Claude, session identity is verified automatically (or pass `--agent codex|claude --session-id <id>`).
+   - For OpenCode, pass your real `--session-id <id>` (and `--opencode-url http://127.0.0.1:<port>` if started with `--port` / `serve`+`attach`; plain OpenCode TUI uses `mailbox_only`).
 3. Save the returned `bridge_id`. Use these shell helpers to talk with the user through voice:
    - Progress update: `voice-agent bridge update --bridge-id <bridge_id> "Short status update"`
    - Ask a question and wait for the spoken answer: `voice-agent bridge ask --bridge-id <bridge_id> "Should the dashboard be green or red?" --option green --option red`
    - If `delivery_mode` is `mailbox_only`, check for queued voice instructions with: `voice-agent bridge poll --bridge-id <bridge_id>`
 4. Never treat a spoken question answer as a tool-permission approval; keep native permission prompts in this terminal.
-5. Tell me the returned `bridge_id` and `delivery_mode` once attached."""
+5. Tell me the returned `bridge_id`, `delivery_mode`, and daemon readiness note once attached."""
 
 
 def bridge_main(argv: list[str] | None = None) -> int:

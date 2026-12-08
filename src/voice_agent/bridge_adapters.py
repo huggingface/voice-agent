@@ -491,29 +491,33 @@ async def identify_opencode_session(
     env: dict[str, str] | None = None,
     http_client_factory=None,
 ) -> SessionIdentity:
-    """Identify an OpenCode session.
+    """Identify an OpenCode session using an explicit real session ID.
 
-    Plain interactive OpenCode TUI opens no external server socket; without an
-    explicit reachable server URL + exact session ID, degrades honestly to mailbox_only.
+    Plain interactive OpenCode TUI opens no external server socket; it still requires
+    the caller's real session ID (never invents a synthetic opencode-local-* ID or
+    guesses a single active session that may belong to another caller).
     Never spawns a second `opencode serve` against saved history.
     """
     environ = os.environ if env is None else env
     resolved_cwd = str(Path(cwd).expanduser().resolve())
     url = (opencode_url or environ.get("VOICE_AGENT_OPENCODE_URL") or "").strip().rstrip("/")
+    sid = (session_id or environ.get("OPENCODE_SESSION_ID") or "").strip()
+
+    if not sid:
+        raise ValueError(
+            "OpenCode attach requires an explicit --session-id (real OpenCode session ID). "
+            "Refusing to invent a synthetic session ID or guess from active server sessions."
+        )
 
     if not url:
-        if not session_id:
-            # Allow mailbox-only binding with an explicit synthetic bridge session token
-            # ONLY when caller explicitly chose opencode without a server URL.
-            session_id = f"opencode-local-{uuid.uuid4().hex[:12]}"
         return SessionIdentity(
             agent="opencode",
-            session_id=session_id,
+            session_id=sid,
             cwd=resolved_cwd,
             delivery_mode="mailbox_only",
             delivery_reason=(
                 "No reachable OpenCode server URL provided (plain OpenCode TUI exposes no listener). "
-                "Using cooperative mailbox only; cannot wake an idle terminal."
+                "Using cooperative mailbox only; cannot wake an idle terminal or read live TUI history."
             ),
             endpoint={},
         )
@@ -533,37 +537,20 @@ async def identify_opencode_session(
             raise RuntimeError("OpenCode server reported unhealthy")
         version = str(health.get("version") or "unknown")
 
-        if session_id:
-            sess_resp = await client.get(f"/session/{session_id}")
-            if sess_resp.status_code == 404:
-                raise ValueError(f"OpenCode server {url} does not own session {session_id}")
-            sess_resp.raise_for_status()
-            sess_data = sess_resp.json()
-            sid = sess_data.get("id") or session_id
-            sess_cwd = sess_data.get("directory") or resolved_cwd
-        else:
-            # Only auto-resolve when the server reports EXACTLY ONE active session.
-            active_resp = await client.get("/api/session/active")
-            active_ids: list[str] = []
-            if active_resp.status_code == 200:
-                payload = active_resp.json()
-                data = payload.get("data", payload) if isinstance(payload, dict) else {}
-                if isinstance(data, dict):
-                    active_ids = list(data.keys())
-            if len(active_ids) != 1:
-                raise ValueError(
-                    f"Ambiguous OpenCode target on {url} ({len(active_ids)} active sessions). "
-                    "Pass --session-id explicitly."
-                )
-            sid = active_ids[0]
-            sess_cwd = resolved_cwd
+        sess_resp = await client.get(f"/session/{sid}")
+        if sess_resp.status_code == 404:
+            raise ValueError(f"OpenCode server {url} does not own session {sid}")
+        sess_resp.raise_for_status()
+        sess_data = sess_resp.json() if sess_resp.content else {}
+        confirmed_sid = (sess_data.get("id") if isinstance(sess_data, dict) else None) or sid
+        sess_cwd = (sess_data.get("directory") if isinstance(sess_data, dict) else None) or resolved_cwd
 
         return SessionIdentity(
             agent="opencode",
-            session_id=sid,
+            session_id=confirmed_sid,
             cwd=str(Path(sess_cwd).expanduser().resolve()),
             delivery_mode="native_opencode_server",
-            delivery_reason=f"Verified live OpenCode server {url} (v{version}) owns session {sid}.",
+            delivery_reason=f"Verified live OpenCode server {url} (v{version}) owns session {confirmed_sid}.",
             endpoint={"server_url": url, "server_version": version},
         )
     finally:
@@ -772,6 +759,7 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
     async def send(self, text: str, *, mode: str = "auto", message_id: str | None = None) -> dict:
         mid = message_id or ("cx-" + uuid.uuid4().hex[:12])
         subscribed = False
+        effectful_sent = False
         try:
             async with self._connect(timeout=10.0) as ws:
                 req_id, thread = await self._init_and_verify_loaded(ws)
@@ -782,13 +770,9 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
                     None,
                 )
 
-                # Busy + queue requested (or auto while busy without explicit steer): use `codex queue`
-                # if available so we preserve the active turn cleanly without interrupting it.
                 if status == "active" and mode == "queue":
                     return await self._queue_via_cli(text, mid)
 
-                # Rejoin the already-loaded thread on the daemon (never loads from disk because
-                # _init_and_verify_loaded already verified presence in thread/loaded/list).
                 await self._rpc(ws, req_id, "thread/resume", {"threadId": self.identity.session_id})
                 req_id += 1
                 subscribed = True
@@ -797,6 +781,7 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
                     if status == "active":
                         turn_id = (active_turn or {}).get("id") or (active_turn or {}).get("turnId")
                         if mode == "steer" and turn_id:
+                            effectful_sent = True
                             await self._rpc(ws, req_id, "turn/steer", {
                                 "threadId": self.identity.session_id,
                                 "expectedTurnId": turn_id,
@@ -814,6 +799,7 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
                         return await self._queue_via_cli(text, mid)
 
                     if status == "idle":
+                        effectful_sent = True
                         res = await self._rpc(ws, req_id, "turn/start", {
                             "threadId": self.identity.session_id,
                             "input": [{"type": "text", "text": text}],
@@ -840,14 +826,21 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
                         with contextlib.suppress(Exception):
                             await self._rpc(ws, req_id + 1, "thread/unsubscribe",
                                             {"threadId": self.identity.session_id}, timeout=2.0)
-        except TimeoutError:
-            return {
-                "message_id": mid,
-                "delivery": "ambiguous",
-                "transport": "native_codex_daemon",
-                "error": "Timed out waiting for Codex daemon reply; inspect the session before retrying.",
-            }
         except Exception as exc:
+            if effectful_sent and (
+                isinstance(exc, (TimeoutError, ConnectionError, EOFError, OSError))
+                or "closed" in str(exc).lower()
+                or "timeout" in type(exc).__name__.lower()
+            ):
+                return {
+                    "message_id": mid,
+                    "delivery": "ambiguous",
+                    "transport": "native_codex_daemon",
+                    "error": (
+                        f"Connection/reply lost after submitting to Codex daemon ({exc}). "
+                        "Inspect the session before retrying."
+                    ),
+                }
             return {
                 "message_id": mid,
                 "delivery": "failed",
@@ -857,7 +850,15 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
 
     async def _queue_via_cli(self, text: str, mid: str) -> dict:
         if self._queue_runner is not None:
-            code, out, err = await self._queue_runner(self.identity.session_id, text)
+            try:
+                code, out, err = await self._queue_runner(self.identity.session_id, text)
+            except TimeoutError:
+                return {
+                    "message_id": mid,
+                    "delivery": "ambiguous",
+                    "transport": "native_codex_daemon",
+                    "error": "Timed out waiting for codex queue helper; inspect the session before retrying.",
+                }
         else:
             exe = shutil.which("codex")
             if not exe:
@@ -872,7 +873,20 @@ class CodexDaemonAdapter(BaseDeliveryAdapter):
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 cwd=self.identity.cwd,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            except TimeoutError:
+                # Reap ONLY our spawned helper subprocess; never stop the user's Codex session.
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+                return {
+                    "message_id": mid,
+                    "delivery": "ambiguous",
+                    "transport": "native_codex_daemon",
+                    "error": "Timed out waiting for codex queue helper (helper reaped); inspect session before retrying.",
+                }
             code = proc.returncode
             out = stdout.decode(errors="replace").strip()
             err = stderr.decode(errors="replace").strip()
@@ -911,6 +925,8 @@ class ClaudeCliPeerAdapter(BaseDeliveryAdapter):
             return None
         rec = _load_claude_session_record(self.config_root, self.identity.pid)
         if not rec or rec.get("sessionId") != self.identity.session_id:
+            return None
+        if self.identity.proc_start and rec.get("procStart") != self.identity.proc_start:
             return None
         if rec.get("peerProtocol") != 1:
             return None
@@ -1001,6 +1017,7 @@ class ClaudeCliPeerAdapter(BaseDeliveryAdapter):
                 clients.discard(writer)
                 writer.close()
 
+        effectful_written = False
         try:
             server = await asyncio.start_unix_server(_on_receipt, path=str(reply_sock), limit=65536)
             os.chmod(reply_sock, 0o600)
@@ -1023,6 +1040,7 @@ class ClaudeCliPeerAdapter(BaseDeliveryAdapter):
                         "msg_id": mid,
                     },
                 ]
+                effectful_written = True
                 writer.write(b"".join((json.dumps(f, ensure_ascii=False) + "\n").encode() for f in frames))
                 await asyncio.wait_for(writer.drain(), 3.0)
             finally:
@@ -1075,6 +1093,16 @@ class ClaudeCliPeerAdapter(BaseDeliveryAdapter):
                 "error": f"Claude {receipt} the incoming peer message.",
             }
         except Exception as exc:
+            if effectful_written and isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+                return {
+                    "message_id": mid,
+                    "delivery": "ambiguous",
+                    "transport": "native_claude_peer",
+                    "error": (
+                        f"Transport error after writing to Claude peer inbox ({exc}). "
+                        "Inspect Claude Code before retrying."
+                    ),
+                }
             return {
                 "message_id": mid,
                 "delivery": "failed",
@@ -1146,8 +1174,11 @@ class OpenCodeServerAdapter(BaseDeliveryAdapter):
             await client.aclose()
 
     async def send(self, text: str, *, mode: str = "auto", message_id: str | None = None) -> dict:
+        import httpx
+
         mid = message_id or ("msg_" + uuid.uuid4().hex[:12])
         client = self._client()
+        effectful_sent = False
         try:
             live = await self.check_live()
             if not live.get("alive"):
@@ -1159,7 +1190,10 @@ class OpenCodeServerAdapter(BaseDeliveryAdapter):
                 }
             busy = live.get("state") == "busy"
             delivery_pref = "steer" if mode == "steer" else "queue"
+            used_fallback = False
+
             # Prefer v2 /api/session/{id}/prompt (verified in OpenCode 1.19.6 OpenAPI)
+            effectful_sent = True
             resp = await client.post(
                 f"/api/session/{self.identity.session_id}/prompt",
                 json={
@@ -1169,12 +1203,31 @@ class OpenCodeServerAdapter(BaseDeliveryAdapter):
                 },
             )
             if resp.status_code in {404, 405}:
-                # Fallback to v1 /session/{id}/prompt_async
+                # Older server without v2 /api/session/{id}/prompt: fall back to v1 prompt_async.
+                # v1 prompt_async does NOT support native mid-turn steering; report honestly!
+                used_fallback = True
                 resp = await client.post(
                     f"/session/{self.identity.session_id}/prompt_async",
                     json={"parts": [{"type": "text", "text": text}]},
                 )
             resp.raise_for_status()
+
+            if used_fallback:
+                delivery = "queued" if busy else "accepted"
+                note = (
+                    "Submitted via fallback /prompt_async (native mid-turn steering unavailable on this server)."
+                    if mode == "steer"
+                    else ("Queued via fallback /prompt_async." if busy else "Accepted via fallback /prompt_async.")
+                )
+                return {
+                    "message_id": mid,
+                    "delivery": delivery,
+                    "transport": "native_opencode_server",
+                    "detail": "opencode_prompt_async_fallback",
+                    "steered": False,
+                    "note": note,
+                }
+
             delivery = "queued" if (busy and delivery_pref == "queue") else "accepted"
             return {
                 "message_id": mid,
@@ -1186,12 +1239,29 @@ class OpenCodeServerAdapter(BaseDeliveryAdapter):
                     else "Accepted by OpenCode server (execution in progress)."
                 ),
             }
-        except TimeoutError:
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             return {
                 "message_id": mid,
-                "delivery": "ambiguous",
+                "delivery": "failed",
                 "transport": "native_opencode_server",
-                "error": "Timed out waiting for OpenCode server reply; inspect the session before retrying.",
+                "error": f"Could not connect to OpenCode server ({exc}); no message was sent.",
+            }
+        except (TimeoutError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError, httpx.CloseError, ConnectionError, OSError) as exc:
+            if effectful_sent:
+                return {
+                    "message_id": mid,
+                    "delivery": "ambiguous",
+                    "transport": "native_opencode_server",
+                    "error": (
+                        f"Response lost after submitting to OpenCode server ({type(exc).__name__}: {exc}). "
+                        "Inspect the session before retrying."
+                    ),
+                }
+            return {
+                "message_id": mid,
+                "delivery": "failed",
+                "transport": "native_opencode_server",
+                "error": str(exc),
             }
         except Exception as exc:
             return {

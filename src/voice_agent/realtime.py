@@ -87,6 +87,7 @@ class RealtimeSession:
             self._pending_tool_calls = set()
             self.tool_outputs_waiting = 0
             self.responding = False
+            self.on_event("disconnected", None)
 
     async def _converse(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         self.ws = ws
@@ -104,6 +105,7 @@ class RealtimeSession:
                                 "turn_detection": {"type": "server_vad", "interrupt_response": True}},
                       "output": {"format": {"type": "audio/pcm", "rate": self.rate}}},
         }})
+        self.on_event("connected", None)
         self.on_event("listening", None)
         async for msg in ws:
             if msg.type == aiohttp.WSMsgType.TEXT:

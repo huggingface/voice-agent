@@ -15,6 +15,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 import json
@@ -34,6 +35,7 @@ MIN_RECENT_STEPS = 1
 MAX_RECENT_STEPS = 100
 DEFAULT_PAGE_SIZE = 10
 MAX_PAGE_SIZE = 50
+MAX_CONTEXT_AROUND = 20
 DEFAULT_ENTRY_PREVIEW = 1600
 DEFAULT_MESSAGE_CHUNK = 4000
 MAX_MESSAGE_CHUNK = 16000
@@ -56,6 +58,20 @@ def _iso_timestamp(value: Any) -> str | None:
             return None
     if isinstance(value, str):
         return value
+    return None
+
+
+def _epoch_timestamp(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        return ts / 1000.0 if ts > 1e12 else ts
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
     return None
 
 
@@ -123,7 +139,12 @@ class LoadedHistory:
 
 
 def _parse_claude_jsonl(path: Path) -> LoadedHistory:
-    """Parse full active branch of a Claude Code session JSONL, projecting public messages & tools."""
+    """Parse full active branch of a Claude Code session JSONL, projecting public messages & tools.
+
+    Retains structural records (including `progress`, `system`, and compaction boundaries)
+    while walking `parentUuid` / `logicalParentUuid`, then projects only public items.
+    Reports incomplete coverage whenever a referenced parent record is missing or compacted.
+    """
     records: list[dict] = []
     compacted = False
     with path.open("rb") as stream:
@@ -139,22 +160,30 @@ def _parse_claude_jsonl(path: Path) -> LoadedHistory:
                 continue
             if not isinstance(row, dict):
                 continue
-            if row.get("isCompactSummary"):
+            if row.get("isCompactSummary") or row.get("subtype") == "compact_boundary":
                 compacted = True
             if row.get("isSidechain"):
                 continue
-            if row.get("uuid") and row.get("type") in {"user", "assistant", "attachment", "system"}:
+            # Retain ALL non-sidechain records with a uuid so structural nodes
+            # (progress, compact_boundary, system, etc.) never break parentUuid links.
+            if row.get("uuid"):
                 records.append(row)
 
-    # Follow active parentUuid chain (excluding abandoned/retried branches).
     by_id = {r["uuid"]: r for r in records}
     leaf = next((r for r in reversed(records) if r.get("type") in {"user", "assistant", "attachment"}), None)
     chain: list[dict] = []
     seen: set[str] = set()
+    missing_parent = False
     while leaf and leaf["uuid"] not in seen:
         seen.add(leaf["uuid"])
         chain.append(leaf)
-        leaf = by_id.get(leaf.get("parentUuid"))
+        next_parent = leaf.get("parentUuid") or leaf.get("logicalParentUuid")
+        if not next_parent:
+            break
+        if next_parent not in by_id:
+            missing_parent = True
+            break
+        leaf = by_id[next_parent]
     chain.reverse()
 
     entries_by_ref: dict[str, HistoryEntry] = {}
@@ -191,7 +220,6 @@ def _parse_claude_jsonl(path: Path) -> LoadedHistory:
                 continue
             content = (row.get("message") or {}).get("content")
             if isinstance(content, list):
-                # Tool results live in user messages with tool_result blocks (often isMeta=True).
                 has_tool_result = False
                 for idx, block in enumerate(content):
                     if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -254,13 +282,17 @@ def _parse_claude_jsonl(path: Path) -> LoadedHistory:
                         turn_id=current_turn or uid, tool=tname, timestamp=ts, source="native",
                     ))
 
-    note = "Earlier turns may have been compacted by Claude Code." if compacted else ""
+    notes = []
+    if compacted:
+        notes.append("Compaction markers present in Claude transcript; pre-compaction turns may be omitted if not retained.")
+    if missing_parent:
+        notes.append("Earlier parent records referenced by parentUuid/logicalParentUuid are missing from the saved log.")
     return LoadedHistory(
         entries=[entries_by_ref[r] for r in order],
         source_kind="claude_jsonl",
         compacted=compacted,
-        complete=not compacted,
-        note=note,
+        complete=not (compacted or missing_parent),
+        note=" ".join(notes),
     )
 
 
@@ -506,8 +538,7 @@ class SessionHistoryReader:
         self._cache_key: tuple | None = None
         self._cache_loaded: LoadedHistory | None = None
 
-    async def _load_native(self) -> LoadedHistory:
-        agent = self.identity.agent
+    def _load_file_sync(self, agent: str) -> LoadedHistory:
         if agent == "claude":
             path = _find_claude_transcript(self.identity)
             if path is None or not path.is_file():
@@ -538,11 +569,17 @@ class SessionHistoryReader:
             self._cache_key, self._cache_loaded = key, loaded
             return loaded
 
+        return LoadedHistory(entries=[], source_kind="unavailable", complete=False, note="Unsupported agent")
+
+    async def _load_native(self) -> LoadedHistory:
+        agent = self.identity.agent
+        if agent in {"claude", "codex"}:
+            # Offload file discovery and JSONL parsing so growing traces never block the voice event loop.
+            return await asyncio.to_thread(self._load_file_sync, agent)
         if agent == "opencode":
             return await _load_opencode_server_history(
                 self.identity, env=self._env, http_client_factory=self._opencode_client_factory
             )
-
         return LoadedHistory(entries=[], source_kind="unavailable", complete=False, note="Unsupported agent")
 
     async def _all_entries(self) -> LoadedHistory:
@@ -550,23 +587,46 @@ class SessionHistoryReader:
         bridge_rows = self._bridge_events_fn() or []
         if not bridge_rows:
             return loaded
-        merged = list(loaded.entries)
-        seen = {e.ref for e in merged}
+
+        # Merge native history and bridge events chronologically so old bridge rows
+        # never stay pinned at the end hiding newer native progress.
+        tagged: list[tuple[float, int, HistoryEntry]] = []
+        seen: set[str] = set()
+        last_epoch = 0.0
+        seq = 0
+        for entry in loaded.entries:
+            seen.add(entry.ref)
+            ep = _epoch_timestamp(entry.timestamp)
+            if ep is None:
+                ep = last_epoch
+            else:
+                last_epoch = max(last_epoch, ep)
+            tagged.append((ep, seq, entry))
+            seq += 1
+
         for row in bridge_rows:
             ref = str(row["ref"])
             if ref in seen:
                 continue
             seen.add(ref)
-            merged.append(HistoryEntry(
+            raw_ts = row.get("timestamp")
+            ep = _epoch_timestamp(raw_ts)
+            if ep is None:
+                ep = last_epoch
+            tagged.append((ep, seq, HistoryEntry(
                 ref=ref,
                 kind=str(row.get("kind", "status")),
                 role=str(row.get("role", "bridge")),
                 text=_strip_controls(row.get("text", "")),
                 turn_id=str(row.get("turn_id", "")),
                 tool=str(row.get("tool", "")),
-                timestamp=_iso_timestamp(row.get("timestamp")),
+                timestamp=_iso_timestamp(raw_ts),
                 source="bridge",
-            ))
+            )))
+            seq += 1
+
+        tagged.sort(key=lambda item: (item[0], item[1]))
+        merged = [item[2] for item in tagged]
         source_kind = loaded.source_kind if loaded.entries else ("bridge_only" if merged else loaded.source_kind)
         return LoadedHistory(
             entries=merged,
@@ -651,6 +711,10 @@ class SessionHistoryReader:
             raise ValueError("direction must be 'older' or 'newer'")
         if not 100 <= max_chars_per_entry <= MAX_MESSAGE_CHUNK:
             raise ValueError(f"max_chars_per_entry must be between 100 and {MAX_MESSAGE_CHUNK}")
+        if not 0 <= context_before <= MAX_CONTEXT_AROUND:
+            raise ValueError(f"context_before must be between 0 and {MAX_CONTEXT_AROUND}")
+        if not 0 <= context_after <= MAX_CONTEXT_AROUND:
+            raise ValueError(f"context_after must be between 0 and {MAX_CONTEXT_AROUND}")
 
         loaded = await self._all_entries()
         entries = loaded.entries
@@ -831,16 +895,43 @@ class SessionHistoryReader:
         }
 
     async def console_activity(self, after: int | None = None, live_state: dict | None = None) -> dict:
-        """Project into the existing FaceServer `/activity` console schema."""
+        """Project into the existing FaceServer `/activity` console schema.
+
+        Tracks monotonic per-entry revision numbers so modified existing rows or
+        chronologically inserted rows are re-emitted (replaced by id in console.html)
+        rather than silently skipped by an append-only list index.
+        """
         loaded = await self._all_entries()
         entries = loaded.entries
-        total = len(entries)
-        reset = after is not None and after > total
-        start = 0 if after is None or reset else max(0, after)
+        revisions = getattr(self, "_console_revisions", None)
+        if revisions is None:
+            revisions = {}
+            self._console_revisions = revisions
+            self._console_seq = 0
+            self._console_last_order = []
+
+        current_order = [e.ref for e in entries]
+        reordered = bool(self._console_last_order) and current_order[:len(self._console_last_order)] != self._console_last_order
+        self._console_last_order = current_order
+
+        for entry in entries:
+            sig = (entry.kind, entry.tool, entry.text)
+            prev = revisions.get(entry.ref)
+            if prev is None or prev[0] != sig:
+                self._console_seq += 1
+                revisions[entry.ref] = (sig, self._console_seq)
+
+        max_seq = self._console_seq
+        reset = (after is not None and after > max_seq) or (after is not None and reordered)
+        cursor = 0 if (after is None or reset) else max(0, after)
+
         lines = []
-        for idx, entry in enumerate(entries[start:], start=start):
+        for entry in entries:
+            _, seq = revisions[entry.ref]
+            if not reset and seq <= cursor:
+                continue
             lines.append({
-                "seq": idx + 1,
+                "seq": seq,
                 "id": entry.ref,
                 "kind": entry.kind,
                 "tool": entry.tool[:200],
@@ -855,7 +946,7 @@ class SessionHistoryReader:
             "session_id": self.identity.session_id,
             "resume_command": None,
             "lines": lines,
-            "next": total,
+            "next": max_seq,
             "more": False,
             "reset": reset,
         }

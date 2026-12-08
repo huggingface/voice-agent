@@ -44,7 +44,7 @@ The mascot appears in the bottom-right corner of your screen (on macOS, grant mi
   - Drag and drop files onto the mascot to attach them to your next instruction.
   - Speak over the agent to interrupt it; unheard words are crossed out in the bubble and conversation history.
   - Right-click the mascot (or press `Esc`) for **Pause**, **Show Terminal**, **Show History**, and **Quit** — or just ask by voice.
-- **Attach to an already-running session:** Run `voice-agent bridge prompt` for a pasteable prompt that connects an open Codex, Claude Code, or OpenCode terminal session to one local background voice daemon with correlated voice Q&A and full read-only history/search. See [`docs/session-bridge.md`](docs/session-bridge.md).
+- **Attach to an already-running session (draft/source branch):** Run `voice-agent bridge prompt` (from source branch `ag/session-bridge`; not yet in published `0.1.1`) for a pasteable prompt that connects an open Codex, Claude Code, or OpenCode terminal session to one local background voice daemon with correlated voice Q&A and full read-only history/search. See [`docs/session-bridge.md`](docs/session-bridge.md).
 - **Codex & Claude desktop apps (macOS):** Pass `--codex-app` or `--claude-app` to route tasks into the native Codex or Claude desktop app, continue existing desktop chats, or ask *"What was I working on last night?"* for a voice briefing of recent chats and PR checks. Open the target app first; new Claude tasks open as drafts, so click **Send** in Claude. Approvals and stopping submitted Claude work stay in Claude. These integrations use private app interfaces and can break after an app update; see [`docs/jobs.md`](docs/jobs.md).
 
 ## Options

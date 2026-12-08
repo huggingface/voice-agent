@@ -257,6 +257,15 @@ class App:
         return entry
 
     def _on_voice_event(self, kind: str, data):
+        if kind == "connected":
+            if self.bridge is not None:
+                self.bridge.voice_connected = True
+            return
+        if kind == "disconnected":
+            if self.bridge is not None:
+                self.bridge.voice_connected = False
+                self.bridge.cancel_all_questions(reason="voice_disconnected")
+            return
         if kind == "barge_in":
             return self.audio.clear() if self.audio else []
         if kind == "reply_started":
@@ -879,6 +888,9 @@ class App:
             self._awake.clear()
             if self.audio:
                 self.audio.clear()
+            if self.bridge is not None:
+                self.bridge.voice_connected = False
+                self.bridge.cancel_all_questions(reason="voice_paused")
             if self.session.ws is not None:
                 await self.session.ws.close()  # job news waits; it is announced again on resume
         elif msg["type"] == "resume" and self.paused:
@@ -993,52 +1005,64 @@ class App:
     # --- run -------------------------------------------------------------
     async def run(self, ready: threading.Event | None = None) -> None:
         from .audio import Audio
+        from .bridge import AudioOwnerLock
 
         self.loop = asyncio.get_running_loop()
-        if self.bridge is not None:
-            # Acquire singleton lock and start local bridge BEFORE opening the mic/face.
-            await self.bridge.start()
+        audio_lock = AudioOwnerLock()
+        # Enforce ONE global local microphone/speaker owner across both standalone and attached modes.
+        audio_lock.acquire()
         try:
-            await self.face.start()
             if self.bridge is not None:
-                self.bridge.face_url = self.face.url
-            await self.face.send(type="identity", who="default")
-            if ready:
-                ready.set()
-            self._main = asyncio.current_task()
-            self.audio = Audio(self.rate, self._mic, self._level_sender(asyncio.get_running_loop()),
-                               echo_cancellation=self.echo_cancellation)
-            tasks = [asyncio.create_task(self.audio.run())]
-            if self.jobs is not None:
-                tasks.append(asyncio.create_task(self._forward_job_events()))
+                # Acquire bridge singleton lock and start local UDS server BEFORE opening the mic/face.
+                await self.bridge.start()
             try:
-                while True:  # keep the conversation alive across disconnects; jobs keep running
-                    if self.jobs is not None:  # results not yet delivered, including ones from before a drop
-                        self.session.pending_notes.clear()
-                        self._announced.clear()
-                        for ev in self.jobs.pending_notifications():
-                            await self._announce(ev)
-                    await self._awake.wait()  # paused: no voice session at all until the user wakes the mascot
+                await self.face.start()
+                if self.bridge is not None:
+                    self.bridge.face_url = self.face.url
+                await self.face.send(type="identity", who="default")
+                if ready:
+                    ready.set()
+                self._main = asyncio.current_task()
+                self.audio = Audio(self.rate, self._mic, self._level_sender(asyncio.get_running_loop()),
+                                   echo_cancellation=self.echo_cancellation)
+
+                async def _run_audio():
+                    if self.bridge is not None:
+                        self.bridge.audio_active = True
                     try:
-                        if self.bridge is not None:
-                            self.bridge.voice_connected = True
-                        await self.session.run()
-                    except Exception as e:
-                        log.warning("voice connection lost (%s); reconnecting", e)
+                        await self.audio.run()
                     finally:
                         if self.bridge is not None:
-                            self.bridge.voice_connected = False
-                    if not self.paused:
-                        await asyncio.sleep(2)
-            finally:
-                for t in tasks:
-                    t.cancel()
+                            self.bridge.audio_active = False
+
+                tasks = [asyncio.create_task(_run_audio())]
                 if self.jobs is not None:
-                    await self.jobs.close()
-                await self.face.stop()
+                    tasks.append(asyncio.create_task(self._forward_job_events()))
+                try:
+                    while True:  # keep the conversation alive across disconnects; jobs keep running
+                        if self.jobs is not None:  # results not yet delivered, including ones from before a drop
+                            self.session.pending_notes.clear()
+                            self._announced.clear()
+                            for ev in self.jobs.pending_notifications():
+                                await self._announce(ev)
+                        await self._awake.wait()  # paused: no voice session at all until the user wakes the mascot
+                        try:
+                            await self.session.run()
+                        except Exception as e:
+                            log.warning("voice connection lost (%s); reconnecting", e)
+                        if not self.paused:
+                            await asyncio.sleep(2)
+                finally:
+                    for t in tasks:
+                        t.cancel()
+                    if self.jobs is not None:
+                        await self.jobs.close()
+                    await self.face.stop()
+            finally:
+                if self.bridge is not None:
+                    await self.bridge.close()
         finally:
-            if self.bridge is not None:
-                await self.bridge.close()
+            audio_lock.release()
 
 
 def hf_token() -> str | None:

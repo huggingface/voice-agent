@@ -15,9 +15,11 @@ import pytest
 
 from voice_agent.app import App
 from voice_agent.bridge import (
+    AudioOwnerLock,
     BridgeSettings,
     SessionBridge,
     SingletonLockError,
+    _resolve_local_binding,
     bridge_main,
     read_running_daemon,
     uds_json_request,
@@ -33,7 +35,7 @@ from voice_agent.bridge_adapters import (
     identify_session,
     proc_start,
 )
-from voice_agent.bridge_history import SessionHistoryReader
+from voice_agent.bridge_history import SessionHistoryReader, _parse_claude_jsonl
 
 
 UUID1 = str(uuid.UUID(int=101))
@@ -428,8 +430,15 @@ def test_claude_cli_identity_policy_and_peer_receipts(tmp_path):
 
 def test_opencode_plain_mailbox_vs_server_backed_and_duplicate_send_guard(tmp_path):
     async def run():
-        # Plain OpenCode (no server URL) -> explicit mailbox_only, never wakes idle terminal.
-        plain_ident = await identify_opencode_session(cwd=str(tmp_path), env={})
+        import httpx
+
+        # Plain OpenCode without real --session-id MUST refuse (never invent opencode-local-*).
+        with pytest.raises(ValueError, match="explicit --session-id"):
+            await identify_opencode_session(cwd=str(tmp_path), env={})
+
+        # Plain OpenCode WITH explicit real session_id -> explicit mailbox_only, never wakes idle terminal.
+        plain_ident = await identify_opencode_session(cwd=str(tmp_path), session_id="ses_real_plain", env={})
+        assert plain_ident.session_id == "ses_real_plain"
         assert plain_ident.delivery_mode == "mailbox_only"
         assert "cannot wake an idle terminal" in plain_ident.delivery_reason
 
@@ -443,9 +452,15 @@ def test_opencode_plain_mailbox_vs_server_backed_and_duplicate_send_guard(tmp_pa
             assert res["transport"] == "cooperative_mailbox"
             assert res["wakes_idle_session"] is False
 
-            # Blind retry with same message_id is prevented.
+            # Blind retry with same message_id is prevented; conflicting text is rejected.
             dup = await bridge.send_to_session("Run pytest", bridge_id=bid, message_id="m-once")
             assert dup["duplicate_prevented"] is True
+            with pytest.raises(ValueError, match="Conflicting instruction text"):
+                await bridge.send_to_session("Different text", bridge_id=bid, message_id="m-once")
+
+            # Missing native history for plain OpenCode is reported clearly as unavailable/incomplete.
+            st = await bridge.get_session_status(bridge_id=bid)
+            assert st["coverage"]["complete"] is False
 
             # Polling mailbox returns exactly the 1 queued message.
             code, polled = await asyncio.to_thread(
@@ -456,7 +471,7 @@ def test_opencode_plain_mailbox_vs_server_backed_and_duplicate_send_guard(tmp_pa
         finally:
             await bridge.close()
 
-        # Server-backed OpenCode: ambiguous active sessions refused without --session-id.
+        # Server-backed OpenCode: omitting --session-id MUST refuse even if only 1 active session exists!
         class FakeResp:
             def __init__(self, status_code, data=None):
                 self.status_code = status_code
@@ -473,9 +488,11 @@ def test_opencode_plain_mailbox_vs_server_backed_and_duplicate_send_guard(tmp_pa
         posted = []
 
         class FakeOpenCodeHTTP:
-            def __init__(self, active_map, session_busy=False):
+            def __init__(self, active_map, session_busy=False, post_error=None, v2_404=False):
                 self.active_map = active_map
                 self.session_busy = session_busy
+                self.post_error = post_error
+                self.v2_404 = v2_404
 
             async def get(self, path):
                 if path == "/global/health":
@@ -490,15 +507,19 @@ def test_opencode_plain_mailbox_vs_server_backed_and_duplicate_send_guard(tmp_pa
 
             async def post(self, path, json=None):
                 posted.append((path, json))
+                if self.post_error is not None:
+                    raise self.post_error
+                if self.v2_404 and path.startswith("/api/session/"):
+                    return FakeResp(404, {})
                 return FakeResp(200, {"ok": True})
 
             async def aclose(self):
                 pass
 
-        with pytest.raises(ValueError, match="Ambiguous OpenCode target"):
+        with pytest.raises(ValueError, match="explicit --session-id"):
             await identify_opencode_session(
                 cwd=str(tmp_path), opencode_url="http://127.0.0.1:14096",
-                http_client_factory=lambda _u, _a: FakeOpenCodeHTTP({"ses_1": {}, "ses_2": {}}),
+                http_client_factory=lambda _u, _a: FakeOpenCodeHTTP({"ses_1": {}}),
             )
 
         oc_ident = await identify_opencode_session(
@@ -516,6 +537,35 @@ def test_opencode_plain_mailbox_vs_server_backed_and_duplicate_send_guard(tmp_pa
 
         res_oc_s = await ad_oc.send("Actually fix auth first", mode="steer", message_id="msg_def")
         assert res_oc_s["delivery"] == "accepted" and posted[-1][1]["delivery"] == "steer"
+
+        # Response lost after POST (httpx.ReadTimeout) MUST return ambiguous, never failed!
+        ad_timeout = OpenCodeServerAdapter(
+            oc_ident,
+            http_client_factory=lambda _u, _a: FakeOpenCodeHTTP(
+                {"ses_1": {}}, session_busy=True, post_error=httpx.ReadTimeout("response lost after write")
+            ),
+        )
+        res_ambig = await ad_timeout.send("Change dashboard to green", message_id="msg_to")
+        assert res_ambig["delivery"] == "ambiguous"
+
+        # Pre-send connect failure (httpx.ConnectError) is known not sent -> failed.
+        ad_conn = OpenCodeServerAdapter(
+            oc_ident,
+            http_client_factory=lambda _u, _a: FakeOpenCodeHTTP(
+                {"ses_1": {}}, post_error=httpx.ConnectError("refused")
+            ),
+        )
+        res_conn = await ad_conn.send("Never connected", message_id="msg_ce")
+        assert res_conn["delivery"] == "failed"
+
+        # v1 /prompt_async fallback MUST NOT claim native mid-turn steering!
+        ad_fallback = OpenCodeServerAdapter(
+            oc_ident,
+            http_client_factory=lambda _u, _a: FakeOpenCodeHTTP({"ses_1": {}}, session_busy=True, v2_404=True),
+        )
+        res_fb = await ad_fallback.send("Steer attempt", mode="steer", message_id="msg_fb")
+        assert res_fb["detail"] == "opencode_prompt_async_fallback"
+        assert res_fb["steered"] is False and "unavailable" in res_fb["note"]
 
         # Auto-detect with no signals refuses instead of guessing.
         with pytest.raises(ValueError, match="Could not auto-detect"):
@@ -722,6 +772,7 @@ def test_bridge_cli_prompt_and_config(tmp_path, capsys):
     assert "voice-agent bridge attach" in out
     assert "voice-agent bridge ask" in out
     assert "voice-agent bridge update" in out
+    assert "ag/session-bridge" in out and "0.1.1" in out
 
     rc_cfg = bridge_main(["--bridge-dir", str(tmp_path), "config", "--recent-steps", "15"])
     assert rc_cfg == 0
@@ -730,6 +781,281 @@ def test_bridge_cli_prompt_and_config(tmp_path, capsys):
     rc_read = bridge_main(["--bridge-dir", str(tmp_path), "config"])
     assert rc_read == 0
     assert json.loads(capsys.readouterr().out) == {"recent_steps_default": 15}
+
+
+# ---------------------------------------------------------------------------
+# 5. Review-pass focused regressions (all 7 review items)
+# ---------------------------------------------------------------------------
+
+def test_foreign_sole_binding_refused_and_claude_reused_pid_rejected(tmp_path, monkeypatch):
+    # Foreign sole binding must NEVER be selected when caller env/PID does not match!
+    (tmp_path / "sessions").mkdir(parents=True)
+    write_json(tmp_path / "sessions" / "br-other.json", {
+        "bridge_id": "br-other", "agent": "codex", "session_id": UUID1,
+    })
+    with pytest.raises(ValueError, match="Refusing to select another session"):
+        _resolve_local_binding(tmp_path, env={"CODEX_THREAD_ID": UUID2})
+    # Explicit bridge_id still succeeds.
+    assert _resolve_local_binding(tmp_path, bridge_id="br-other")["session_id"] == UUID1
+
+    # Reused PID with a different procStart must be rejected by ClaudeCliPeerAdapter!
+    import voice_agent.bridge_adapters as ba
+    monkeypatch.setattr(
+        ba, "_load_claude_session_record",
+        lambda _root, pid: {"sessionId": UUID1, "pid": pid, "peerProtocol": 1, "procStart": "new-start"},
+    )
+    ident = SessionIdentity("claude", UUID1, str(tmp_path), "native_claude_peer", pid=1234, proc_start="old-start")
+    assert ClaudeCliPeerAdapter(ident)._live_peer_record() is None
+
+
+def test_claude_history_preserves_progress_chain_compaction_links_and_broken_parent_flag(tmp_path):
+    # Exact reproducer: u1 -> a1 -> progress p1 -> a2 must keep earlier OAuth decision!
+    p1 = tmp_path / "progress_chain.jsonl"
+    append_jsonl(
+        p1,
+        {"uuid": "u1", "parentUuid": None, "type": "user", "timestamp": "2026-12-08T10:00:00Z",
+         "message": {"content": "We decided to use OAuth for authentication."}},
+        {"uuid": "a1", "parentUuid": "u1", "type": "assistant", "timestamp": "2026-12-08T10:00:05Z",
+         "message": {"content": [{"type": "text", "text": "I will implement OAuth."}]}},
+        {"uuid": "p1", "parentUuid": "a1", "type": "progress", "data": {"type": "bash_progress"}},
+        {"uuid": "a2", "parentUuid": "p1", "type": "assistant", "timestamp": "2026-12-08T10:00:15Z",
+         "message": {"content": [{"type": "text", "text": "OAuth implementation done."}]}},
+    )
+    loaded = _parse_claude_jsonl(p1)
+    texts = [e.text for e in loaded.entries]
+    assert texts == [
+        "We decided to use OAuth for authentication.",
+        "I will implement OAuth.",
+        "OAuth implementation done.",
+    ]
+    assert loaded.complete is True
+
+    # Compaction boundary with logicalParentUuid preserves retained pre-compaction history!
+    p2 = tmp_path / "compacted_chain.jsonl"
+    append_jsonl(
+        p2,
+        {"uuid": "old-u", "parentUuid": None, "type": "user",
+         "message": {"content": "Original architecture decision: use SQLite WAL."}},
+        {"uuid": "cb1", "parentUuid": None, "logicalParentUuid": "old-u", "type": "system",
+         "subtype": "compact_boundary"},
+        {"uuid": "new-a", "parentUuid": "cb1", "type": "assistant",
+         "message": {"content": [{"type": "text", "text": "Post-compaction reply."}]}},
+    )
+    loaded2 = _parse_claude_jsonl(p2)
+    assert any("SQLite WAL" in e.text for e in loaded2.entries)
+    assert loaded2.compacted is True and loaded2.complete is False
+
+    # Genuinely missing parent record must be labeled incomplete (complete=False)!
+    p3 = tmp_path / "missing_parent.jsonl"
+    append_jsonl(
+        p3,
+        {"uuid": "a-tail", "parentUuid": "missing-ancestor-uuid", "type": "assistant",
+         "message": {"content": [{"type": "text", "text": "Tail only."}]}},
+    )
+    loaded3 = _parse_claude_jsonl(p3)
+    assert loaded3.complete is False and "missing" in loaded3.note.lower()
+
+
+def test_concurrent_same_message_id_reserves_inflight_and_rejects_conflicting_text(tmp_path):
+    async def run():
+        calls = []
+
+        class SlowAmbiguousAdapter:
+            detach_on_stop = True
+
+            def __init__(self, identity, enqueue_fn=None):
+                self.identity = identity
+
+            async def send(self, text, *, mode="auto", message_id=None):
+                calls.append((message_id, text))
+                await asyncio.sleep(0.05)
+                return {"message_id": message_id, "delivery": "ambiguous", "note": "reply lost"}
+
+            async def close(self):
+                pass
+
+        bridge = SessionBridge(root=tmp_path, adapter_factory=SlowAmbiguousAdapter)
+        await bridge.start()
+        try:
+            reg = await bridge.register_session(SessionIdentity("codex", UUID1, str(tmp_path), "mailbox_only"))
+            bid = reg["bridge_id"]
+            t1 = asyncio.create_task(bridge.send_to_session("same instruction", bridge_id=bid, message_id="stable-1"))
+            t2 = asyncio.create_task(bridge.send_to_session("same instruction", bridge_id=bid, message_id="stable-1"))
+            await asyncio.sleep(0.01)
+            # Conflicting text while still in-flight MUST raise immediately!
+            with pytest.raises(ValueError, match="Conflicting instruction text"):
+                await bridge.send_to_session("other instruction", bridge_id=bid, message_id="stable-1")
+            r1, r2 = await asyncio.gather(t1, t2)
+            assert len(calls) == 1
+            assert r1["delivery"] == "ambiguous" and r2["delivery"] == "ambiguous"
+            assert (r1.get("shared_inflight") or r2.get("shared_inflight")) is True
+        finally:
+            await bridge.close()
+
+    asyncio.run(run())
+
+
+def test_global_audio_lock_pause_disconnect_unblock_and_pidless_liveness(tmp_path):
+    async def run():
+        # 1) Global AudioOwnerLock blocks a second owner even with different bridge dirs.
+        lock_file = tmp_path / "global-audio.lock"
+        a1 = AudioOwnerLock(lock_file)
+        a2 = AudioOwnerLock(lock_file)
+        a1.acquire()
+        try:
+            with pytest.raises(SingletonLockError):
+                a2.acquire()
+        finally:
+            a1.release()
+        a2.acquire()
+        a2.release()
+
+        # 2) Voice pause & disconnect immediately cancel pending asks and flip voice_connected accurately.
+        app = App("ws://unused", None, attach_bridge=True, bridge_dir=tmp_path / "b")
+        await app.bridge.start()
+        try:
+            assert app.bridge.voice_connected is False
+            app._on_voice_event("connected", None)
+            assert app.bridge.voice_connected is True
+
+            reg = await app.bridge.register_session(SessionIdentity("claude", UUID1, str(tmp_path), "mailbox_only"))
+            q_pause = await app.bridge.start_question(reg["bridge_id"], "Green or red?")
+            await app._control({"type": "pause"})
+            assert app.bridge.voice_connected is False
+            assert (await q_pause.future)["status"] == "voice_paused"
+
+            app._on_voice_event("connected", None)
+            q_disc = await app.bridge.start_question(reg["bridge_id"], "Deploy?")
+            app._on_voice_event("disconnected", None)
+            assert app.bridge.voice_connected is False
+            assert (await q_disc.future)["status"] == "voice_disconnected"
+
+            # /health distinguishes bridge_listening vs voice_connected vs audio_active.
+            code, health = await asyncio.to_thread(
+                uds_json_request, app.bridge.socket_path, "GET", "/health", token=app.bridge.daemon_token
+            )
+            assert code == 200 and health["bridge_listening"] is True
+            assert health["voice_connected"] is False and health["audio_active"] is False
+        finally:
+            await app.bridge.close()
+
+        # 3) PID-less Codex/OpenCode liveness expires pending asks when native session disappears.
+        alive_state = {"alive": True}
+
+        class NativeLivenessAdapter:
+            detach_on_stop = True
+
+            def __init__(self, identity, enqueue_fn=None):
+                self.identity = identity
+
+            async def check_live(self):
+                return {"alive": alive_state["alive"], "state": "idle" if alive_state["alive"] else "disconnected", "status_source": "live"}
+
+            async def close(self):
+                pass
+
+        b_live = SessionBridge(
+            root=tmp_path / "live",
+            adapter_factory=NativeLivenessAdapter,
+            liveness_interval=0.05,
+            native_liveness_interval=0.05,
+        )
+        await b_live.start()
+        try:
+            reg = await b_live.register_session(SessionIdentity("codex", UUID1, str(tmp_path), "native_codex_daemon", pid=None))
+            q = await b_live.start_question(reg["bridge_id"], "Still open?")
+            alive_state["alive"] = False
+            res = await asyncio.wait_for(q.future, timeout=2.0)
+            assert res["status"] == "expired"
+            assert reg["bridge_id"] not in b_live.sessions
+        finally:
+            await b_live.close()
+
+    asyncio.run(run())
+
+
+def test_history_bounds_chronological_merge_and_console_row_updates(tmp_path):
+    async def run():
+        transcript = tmp_path / "projects" / "demo" / f"{UUID1}.jsonl"
+        append_jsonl(
+            transcript,
+            {"uuid": "u1", "parentUuid": None, "type": "user", "timestamp": "2026-12-08T10:00:00Z",
+             "message": {"content": "Step 1"}},
+            {"uuid": "a1", "parentUuid": "u1", "type": "assistant", "timestamp": "2026-12-08T10:05:00Z",
+             "message": {"content": [{"type": "text", "text": "Newer native progress at 10:05"}]}},
+        )
+        # Bridge event occurred at 10:01 (BEFORE the 10:05 native turn!) -> must NOT hide 10:05 native turn!
+        bridge_events = [
+            {"ref": "bridge:upd-old", "kind": "status", "role": "bridge", "text": "Old bridge update at 10:01",
+             "timestamp": "2026-12-08T10:01:00Z"},
+        ]
+        ident = SessionIdentity(
+            "claude", UUID1, str(tmp_path), "mailbox_only", endpoint={"config_root": str(tmp_path)}
+        )
+        reader = SessionHistoryReader(ident, bridge_events_fn=lambda: bridge_events)
+
+        # Handler enforces context_before/context_after bounds!
+        with pytest.raises(ValueError, match="context_before"):
+            await reader.read_history(around_ref="claude:u1", context_before=99)
+        with pytest.raises(ValueError, match="context_after"):
+            await reader.read_history(around_ref="claude:u1", context_after=99)
+
+        # Chronological merge puts 10:05 native progress LAST (visible with recent_steps=1)!
+        st = await reader.get_status(recent_steps=1)
+        assert st["recent_steps"][0]["text"] == "Newer native progress at 10:05"
+
+        # Console activity cursor re-emits when an existing entry's text updates!
+        c1 = await reader.console_activity(after=None)
+        assert len(c1["lines"]) == 3
+        bridge_events[0]["text"] = "Updated bridge text at 10:01"
+        c2 = await reader.console_activity(after=c1["next"])
+        assert any(l["id"] == "bridge:upd-old" and "Updated bridge text" in l["text"] for l in c2["lines"])
+
+    asyncio.run(run())
+
+
+def test_codex_post_send_disconnect_and_queue_timeout_are_ambiguous(tmp_path):
+    async def run():
+        ident = SessionIdentity("codex", UUID1, str(tmp_path), "native_codex_daemon", endpoint={"codex_home": str(tmp_path)})
+
+        class DropOnTurnStartWS:
+            def __init__(self):
+                self.replies = asyncio.Queue()
+
+            async def send_json(self, payload):
+                m, rid = payload.get("method"), payload.get("id")
+                if rid is None:
+                    return
+                if m == "initialize":
+                    await self.replies.put({"id": rid, "result": {}})
+                elif m == "thread/loaded/list":
+                    await self.replies.put({"id": rid, "result": {"data": [UUID1]}})
+                elif m == "thread/read":
+                    await self.replies.put({"id": rid, "result": {"thread": {"id": UUID1, "status": {"type": "idle"}, "turns": []}}})
+                elif m == "thread/resume":
+                    await self.replies.put({"id": rid, "result": {"thread": {"id": UUID1}}})
+                elif m == "turn/start":
+                    raise ConnectionResetError("socket dropped after turn/start write")
+
+            async def receive_json(self):
+                return await self.replies.get()
+
+        @asynccontextmanager
+        async def opener(_sock, _timeout):
+            yield DropOnTurnStartWS()
+
+        ad = CodexDaemonAdapter(ident, ws_opener=opener)
+        res = await ad.send("Apply patch")
+        assert res["delivery"] == "ambiguous"
+
+        async def timeout_queue(_tid, _text):
+            raise TimeoutError("queue helper timed out")
+
+        ad_q = CodexDaemonAdapter(ident, queue_runner=timeout_queue)
+        res_q = await ad_q._queue_via_cli("Followup", "cx-q1")
+        assert res_q["delivery"] == "ambiguous"
+
+    asyncio.run(run())
 
 
 def test_abrupt_client_disconnect_cancels_question_and_suppresses_spoken_note(tmp_path):

@@ -2,7 +2,13 @@
 
 Attach one local `voice-agent` background process to an already-running **Codex**, **Claude Code**, or **OpenCode** terminal session without restarting that session or spawning a parallel resume process.
 
-## Quickstart
+## Quickstart (Draft / Source Branch)
+
+> **Note:** `voice-agent bridge` is on the draft/source branch (`ag/session-bridge`) and is **not** included in the published PyPI `0.1.1` package yet. Install from this source branch (or a local checkout):
+>
+> ```sh
+> uv tool install "git+https://github.com/huggingface/voice-agent@ag/session-bridge"
+> ```
 
 Print the pasteable bootstrap prompt from any shell:
 
@@ -16,7 +22,7 @@ Paste it into your running coding session (requires existing `uvx hf auth login`
 voice-agent bridge attach
 ```
 
-This identifies that exact running session, starts (or reuses) **one** local `voice-agent` singleton daemon holding a file lock (`~/.local/share/voice-agent/bridge/daemon.lock`) so only one process owns the microphone/speaker, and returns a `bridge_id` plus `delivery_mode`.
+This identifies that exact running session, starts (or reuses) **one** local `voice-agent` singleton daemon holding both the bridge lock (`~/.local/share/voice-agent/bridge/daemon.lock`) and the global audio owner lock (`~/.local/share/voice-agent/audio.lock`) so only one process owns the microphone/speaker across standalone and attached modes. Local bridge readiness (`bridge_listening`) is reported separately from live `voice_connected` and `audio_active` status.
 
 ## Coding-session shell helpers
 
@@ -49,7 +55,7 @@ All bridge calls communicate over a private `0600` Unix domain socket (`bridge.s
 |---|---|---|---|
 | **Codex** (0.173+) | `$CODEX_THREAD_ID` or `--session-id` | Shared daemon UDS WebSocket (`app-server-control.sock`), guarded by `thread/loaded/list`. Idle `turn/start`, busy `turn/steer` (with `expectedTurnId`) or `codex queue`. | `--no-daemon` or unloaded thread refuses parallel resume and degrades explicitly to `mailbox_only`. |
 | **Claude Code** (2.1.335+) | Ancestor PID walk to `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` (`pid` + `procStart` + `sessionId`) | Native `peerProtocol=1` UDS inbox (`/tmp/cc-socks/<pid>.sock` + `peerToken`), next-turn delivery with correlated `held`/`delivered`/`denied`/`expired` receipts. | `crossSessionInbound=refuse` or missing socket degrades explicitly to `mailbox_only`. |
-| **OpenCode** (1.19.6+) | Explicit `--opencode-url` + `--session-id` (or unique active session) | Live HTTP/SSE (`POST /api/session/{id}/prompt` with `steer`/`queue`, fallback `/prompt_async`) **only** when launched with `--port`, `web`, or `serve`+`attach`. | Plain `opencode` TUI opens no listener; degrades explicitly to `mailbox_only` (never launches a parallel server). |
+| **OpenCode** (1.19.6+) | Explicit real `--session-id` (plus `--opencode-url` for server-backed sessions) | Live HTTP/SSE (`POST /api/session/{id}/prompt` with `steer`/`queue`; fallback `/prompt_async` does not claim mid-turn steering) **only** when launched with `--port`, `web`, or `serve`+`attach`. | Plain `opencode` TUI opens no listener; requires real `--session-id` and degrades explicitly to `mailbox_only` (never invents synthetic IDs or launches a parallel server). |
 
 - `mailbox_only` explicitly reports `wakes_idle_session: false` and never claims to wake an idle terminal automatically.
 - Ambiguous targets (missing identity, multiple sessions) are refused rather than guessed from `cwd` or latest chat.
