@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -47,6 +48,20 @@ their tools changed or deleted, call start_agent with Claude Code, new_chat=true
 new tool directly."""
 
 TOOLSKILL = Path(__file__).with_name("TOOLSKILL.md")  # how a coding agent builds one of the user's tools
+CELEBRATION = Path(__file__).with_name("celebrate.js")  # the celebrate tool's animation (osascript JXA)
+
+
+def celebrate(message: str = "") -> dict:
+    """Start the celebration animation in its own process and return at once; it closes itself in ~2 s."""
+    if sys.platform != "darwin":
+        return {"error": "The celebration currently requires macOS."}
+    message = " ".join(str(message or "").split())
+    if len(message) > 60:
+        message = message[:59] + "…"
+    subprocess.Popen(["/usr/bin/osascript", "-l", "JavaScript", str(CELEBRATION), message],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    return {"shown": "celebration", "message": message} if message else {"shown": "celebration"}
 
 try:  # the agents the jobs backend supports; Hermes appears here once it is registered
     from .jobs.backends import BACKENDS
@@ -291,6 +306,11 @@ class App:
                        "e.g. to show a coding agent what the user sees.", {
             "type": "object", "properties": {"region": {"type": "boolean", "description": "let the user select a region"}}},
             screenshot)
+
+        self.tools.add("celebrate", "Show a pixel-art celebration (party popper, confetti, fireworks) in the middle of"
+                       " the screen, e.g. when a job succeeds or the user has good news.", {
+            "type": "object", "properties": {"message": {"type": "string", "description":
+                "optional short text under the celebration, e.g. Happy birthday!"}}}, celebrate)
 
     async def _user(self, text: str, paths: list[str]) -> None:
         """Text the user typed or pasted, and files they dropped, go to the model as the user's own words."""
