@@ -115,12 +115,16 @@
         if (ltr === '.') return
         const X = ox + x * cw + dx
         if (c.arms && c.arms.includes(ltr) && p.armsUp) return body.push({ x: X, y: Y - ch * p.armsUp, w: cw, h, fill: c.pal[ltr] })
-        if (c.eyes && ltr === c.eyes) {
+        if (c.eyes && c.eyes.includes(ltr)) {  // eyes may use several letters (the pupil and its highlight)
           body.push({ x: X, y: Y, w: cw, h, fill: c.pal[c.eyeBg || '#'] })  // face behind the eye
-          const ex = X + (p.eyeDX || 0) * cw, up = c.map[y - 1] && c.map[y - 1][x] === ltr, down = c.map[y + 1] && c.map[y + 1][x] === ltr
-          if (!p.blink) eyes.push({ x: ex, y: Y, w: cw, h, fill: c.pal[ltr] })
-          else if (down && !up) eyes.push({ x: ex, y: Y + h - 2, w: cw, h: 4, fill: c.pal[ltr] })  // one thin bar per eye
-          else if (!down && !up) eyes.push({ x: ex, y: Y + h / 2 - 2, w: cw, h: 4, fill: c.pal[ltr] })
+          const ex = X + (p.eyeDX || 0) * cw, isEye = r => c.map[r] && c.eyes.includes(c.map[r][x])
+          if (!p.blink) { eyes.push({ x: ex, y: Y, w: cw, h, fill: c.pal[ltr] }); return }
+          let top = y, bottom = y  // closed: one thin bar across the middle of the eye, however tall it is
+          while (isEye(top - 1)) top--
+          while (isEye(bottom + 1)) bottom++
+          const n = bottom - top + 1, dark = c.pal[c.eyes[0]]
+          if (n % 2 && y === top + (n - 1) / 2) eyes.push({ x: ex, y: Y + h / 2 - 2, w: cw, h: 4, fill: dark })
+          else if (n % 2 === 0 && y === top + n / 2 - 1) eyes.push({ x: ex, y: Y + h - 2, w: cw, h: 4, fill: dark })
           return
         }
         body.push({ x: X, y: Y, w: cw, h, fill: c.pal[ltr] })
