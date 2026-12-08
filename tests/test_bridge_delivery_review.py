@@ -1,10 +1,12 @@
 """Independent offline checks of effectful-send ambiguity and exact native target identity."""
 import asyncio
 from contextlib import asynccontextmanager
+import json
+import os
 import aiohttp
 import httpx
 import pytest
-from voice_agent.bridge_adapters import CodexDaemonAdapter, OpenCodeServerAdapter, SessionIdentity, identify_opencode_session
+from voice_agent.bridge_adapters import CodexDaemonAdapter, OpenCodeServerAdapter, SessionIdentity, identify_opencode_session, identify_session, proc_start
 
 class Response:
     def __init__(self, data, status=200):
@@ -39,6 +41,25 @@ def test_native_server_cannot_substitute_another_session():
             pass
     with pytest.raises(ValueError, match='session|match|own'):
         asyncio.run(identify_opencode_session(cwd='/tmp', session_id='ses_requested', opencode_url='http://127.0.0.1:12345', env={}, http_client_factory=lambda *_:Client()))
+
+
+def test_nested_claude_cannot_attach_to_inherited_codex_identity(tmp_path):
+    sessions = tmp_path / 'sessions'
+    sessions.mkdir()
+    (sessions / f'{os.getpid()}.json').write_text(json.dumps({
+        'pid': os.getpid(), 'procStart': proc_start(os.getpid()),
+        'sessionId': '22222222-2222-2222-2222-222222222222', 'cwd': str(tmp_path),
+    }))
+
+    async def loaded(_socket):
+        return ['11111111-1111-1111-1111-111111111111']
+
+    with pytest.raises(ValueError, match='Ambiguous.*--agent'):
+        asyncio.run(identify_session(
+            cwd=str(tmp_path), claude_config=tmp_path, ancestors=[os.getpid()],
+            env={'CODEX_THREAD_ID': '11111111-1111-1111-1111-111111111111'},
+            codex_loaded_probe=loaded,
+        ))
 
 
 @pytest.mark.parametrize('failure', ['reset', 'disconnected', 'close_frame', 'rejected'])

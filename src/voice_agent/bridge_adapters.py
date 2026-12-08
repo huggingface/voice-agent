@@ -596,7 +596,21 @@ async def identify_session(
             env=environ, http_client_factory=opencode_client_factory,
         )
 
-    # Auto-detection: check exact signals in deterministic order.
+    # A nested CLI can inherit another harness's session environment. Never
+    # select it ahead of a verified live Claude ancestor or another explicit route.
+    codex_signal = bool(environ.get("CODEX_THREAD_ID") or environ.get("CODEX_SESSION_ID"))
+    opencode_signal = bool(opencode_url or environ.get("VOICE_AGENT_OPENCODE_URL"))
+    if codex_signal or opencode_signal:
+        try:
+            claude_signal = identify_claude_session(
+                cwd=resolved_cwd, pid=pid, config_root=claude_config, ancestors=ancestors,
+            )
+        except (ValueError, OSError):
+            claude_signal = None
+        if int(codex_signal) + int(opencode_signal) + int(claude_signal is not None) > 1:
+            raise ValueError("Ambiguous coding-session identity; pass --agent and the intended session ID explicitly")
+
+    # Auto-detection is safe only when the caller supplies one consistent signal.
     if environ.get("CODEX_THREAD_ID") or environ.get("CODEX_SESSION_ID"):
         return await identify_codex_session(
             cwd=resolved_cwd, session_id=session_id, codex_home=codex_home,
