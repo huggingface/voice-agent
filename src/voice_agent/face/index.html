@@ -43,6 +43,8 @@
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
   .btns:empty { display: none; }
   .auth-status { border-top: 2px solid #000; margin-top: 9px; padding-top: 7px; max-height: 5.8em; overflow-y: auto; }
+  .auth-status::-webkit-scrollbar { width: 4px; }
+  .auth-status::-webkit-scrollbar-thumb { background: #000; }
   .body:empty ~ .auth-status { border-top: 0; margin-top: 0; padding-top: 0; }
   .auth-status[hidden] { display: none; }
   .pbtn { font-family: var(--pixel); font-size: 11px; padding: 4px 8px 3px; border: 2px solid #000; background: #fff; color: #000;
