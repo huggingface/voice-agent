@@ -12,6 +12,7 @@ Messages to the page (JSON):
   {"type": "files", "paths": [...]}                      files dropped on the window (native paths)
   {"type": "attached", "paths": [...], "kind": "file"|"shot"}   handed to the agent: swallow + context tray
   {"type": "paused"}                                     the voice agent paused itself: show it (the page answers "pause")
+  {"type": "auth_status", "text": "..."}                  separate login status; never replaces a pending decision
 Messages from the page:
   {"type": "open", "url": "..."}                          a link in the bubble was clicked
   {"type": "answer", "job_id", "request_id", "allow"}     the user clicked Allow or Deny
@@ -84,7 +85,7 @@ class FaceServer:
             await self._runner.cleanup()
 
     async def send(self, **msg) -> None:
-        if msg["type"] in ("identity", "voice", "bubble", "paused"):
+        if msg["type"] in ("identity", "voice", "bubble", "paused", "auth_status"):
             self.last[msg["type"]] = msg
         data = json.dumps(msg)
         for ws in list(self.clients):

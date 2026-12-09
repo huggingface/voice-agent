@@ -18,7 +18,9 @@ For the hosted service, a missing login stops startup with the sign-in command. 
 server rejects your credentials or access, voice pauses and shows the error; coding
 jobs keep running. Fix your login, then click the mascot to retry. If `HF_TOKEN` is
 set, it overrides the saved login: update or unset it and restart. Custom endpoints
-that allow anonymous access do not require an HF login.
+that allow anonymous access do not require an HF login. Saved HF tokens are only
+sent to secure `*.endpoints.huggingface.cloud` endpoints. To authenticate a custom
+endpoint explicitly, set `HF_TOKEN` to the bearer token that endpoint expects.
 
 To install [`hf-voice-agent`](https://pypi.org/project/hf-voice-agent/) permanently:
 
