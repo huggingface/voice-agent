@@ -84,7 +84,7 @@ class FaceServer:
             await self._runner.cleanup()
 
     async def send(self, **msg) -> None:
-        if msg["type"] in ("identity", "voice", "bubble"):
+        if msg["type"] in ("identity", "voice", "bubble", "paused"):
             self.last[msg["type"]] = msg
         data = json.dumps(msg)
         for ws in list(self.clients):

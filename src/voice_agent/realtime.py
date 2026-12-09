@@ -15,6 +15,7 @@ from typing import Callable
 import aiohttp
 
 from .tools import Tools
+from .auth import check_auth_status
 
 log = logging.getLogger(__name__)
 
@@ -64,21 +65,29 @@ class RealtimeSession:
         lb_headers = {**headers, "X-Reachy-Mini-Authorization": headers.get("Authorization", ""),
                       "Content-Type": "application/json"}
         async with http.post(f"{base}/session", data="{}", headers=lb_headers) as r:
+            check_auth_status(r.status, self.url)
             grant = await r.json()
             if r.status != 200:
                 raise ConnectionError(f"HF-voice session refused ({r.status}): {grant}")
         while grant.get("state") == "queued":  # poll until we reach the front
             await asyncio.sleep(2)
             async with http.get(f"{base}/queue/{grant['queue_id']}", headers=lb_headers) as r:
+                check_auth_status(r.status, self.url)
                 grant = await r.json()
+                if r.status != 200:
+                    raise ConnectionError(f"HF-voice queue refused ({r.status}): {grant}")
         return grant["connect_url"], {"User-Agent": USER_AGENT}  # the connect URL carries its own short-lived token
 
     async def run(self) -> None:
         try:
             async with aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}) as http:
                 url, headers = await self.connect_url(http)
-                async with http.ws_connect(url, headers=headers, heartbeat=20) as ws:
-                    await self._converse(ws)
+                try:
+                    async with http.ws_connect(url, headers=headers, heartbeat=20) as ws:
+                        await self._converse(ws)
+                except aiohttp.WSServerHandshakeError as e:
+                    check_auth_status(e.status, self.url)
+                    raise
         finally:
             self.ws = None
             # Tool calls keep running: cancelling start_agent or continue_*_chat halfway (Pause closes the
