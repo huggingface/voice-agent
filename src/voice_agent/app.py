@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .face_server import FaceServer
 from .realtime import RealtimeSession
+from .auth import AuthenticationError, HOSTED_HF_VOICE, hf_token, require_hf_token
 from . import tools as user_tools  # the user's own tools: tools/<name>/tool.json + run (see TOOLSKILL.md)
 from .tools import Tools
 
@@ -69,7 +70,6 @@ try:  # the agents the jobs backend supports; Hermes appears here once it is reg
 except ImportError:
     AGENTS = []
 ACTIVE = {"starting", "running", "waiting_for_user", "stopping"}  # job states that keep the agent on screen
-HOSTED_HF_VOICE = "https://hkbax8u9qwedr1uv.endpoints.huggingface.cloud"  # HF-voice load balancer
 MASCOTS = ("hug", "mumble", "pip", "hoot")  # default mascots in face/characters.js
 
 WORK_INSTRUCTIONS = """
@@ -152,6 +152,7 @@ class App:
                                on_conversation=self._conversation, upload_dir=self.inbox)
         self.open_window = lambda url, title: webbrowser.open(url)  # main() swaps in a pywebview window
         self.paused = False
+        self._auth_failed = False
         self.mascot = "hug"  # main() sets --mascot; the history window names the agent after it
         self._awake = asyncio.Event()  # set while not paused
         self._awake.set()
@@ -695,7 +696,19 @@ class App:
             if self.session.ws is not None:
                 await self.session.ws.close()  # job news waits; it is announced again on resume
         elif msg["type"] == "resume" and self.paused:
+            if self._auth_failed:
+                token = hf_token()
+                try:
+                    require_hf_token(self.session.url, token)
+                except AuthenticationError as e:
+                    log.error("%s", e)
+                    await self.face.send(type="bubble", text=str(e), links=[])
+                    await self.face.send(type="paused")
+                    return
+                self.session.token = token
+                self._auth_failed = False
             self.paused = False
+            self.face.last.pop("paused", None)
             self._awake.set()
         elif msg["type"] == "console" and self.current_job:
             await self._open_console(self.current_job)
@@ -794,6 +807,7 @@ class App:
 
     # --- run -------------------------------------------------------------
     async def run(self, ready: threading.Event | None = None) -> None:
+        require_hf_token(self.session.url, self.session.token)
         from .audio import Audio
 
         self.loop = asyncio.get_running_loop()
@@ -817,6 +831,13 @@ class App:
                 await self._awake.wait()  # paused: no voice session at all until the user wakes the mascot
                 try:
                     await self.session.run()
+                except AuthenticationError as e:
+                    self._auth_failed = True
+                    log.error("%s Voice paused; coding jobs keep running. After updating your saved login, "
+                              "click the mascot or choose Resume to try again.", e)
+                    await self._control({"type": "pause"})
+                    await self.face.send(type="paused")
+                    await self.face.send(type="bubble", text=f"{e} Voice paused. Click to retry after fixing access.", links=[])
                 except Exception as e:
                     log.warning("voice connection lost (%s); reconnecting", e)
                 if not self.paused:
@@ -824,17 +845,10 @@ class App:
         finally:
             for t in tasks:
                 t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             if self.jobs is not None:
                 await self.jobs.close()
             await self.face.stop()
-
-
-def hf_token() -> str | None:
-    """$HF_TOKEN, else the token saved by `hf auth login`."""
-    if os.environ.get("HF_TOKEN"):
-        return os.environ["HF_TOKEN"]
-    path = os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "token")
-    return open(path).read().strip() if os.path.exists(path) else None
 
 
 def bottom_right(webview, w: int, h: int, margin: int = 16, dock: int = 72) -> tuple[int | None, int | None]:
@@ -867,7 +881,12 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     if (a.codex_app or a.claude_app) and sys.platform != "darwin":
         p.error("Desktop app modes currently support macOS")
-    app = App(a.url, hf_token(), a.rate, a.port, echo_cancellation=not a.no_echo_cancellation,
+    token = hf_token()
+    try:
+        require_hf_token(a.url, token)
+    except AuthenticationError as e:
+        raise SystemExit(str(e)) from None
+    app = App(a.url, token, a.rate, a.port, echo_cancellation=not a.no_echo_cancellation,
               codex_app=a.codex_app, claude_app=a.claude_app)
     app.mascot = a.mascot
 
