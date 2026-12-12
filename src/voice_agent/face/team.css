@@ -1,0 +1,64 @@
+@font-face{font-family:pixel;src:url(fonts/Silkscreen-Regular.ttf)}
+*{box-sizing:border-box}
+body{margin:0;background:#13151b;color:#f8f9ff;font:16px -apple-system,BlinkMacSystemFont,Arial}
+header,.row,footer,.input,.talk{display:flex;align-items:center;gap:14px}
+header{padding:0 32px;height:76px;border-bottom:1px solid #343640;font-weight:600;font-size:18px}
+.logo{font:23px pixel;color:#ffda59}
+.sep{color:#555966;margin:0 8px}
+.end{margin-left:auto}
+small{color:#afb4c6;font-size:14px;font-weight:400}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(410px,35%);height:calc(100dvh - 76px)}
+section{position:relative;background:radial-gradient(#2b2e39 1px,transparent 1.3px) 0 0/22px 22px,#101217}
+.count{background:#242731;padding:5px 11px;border-radius:8px;margin-left:10px}
+.card{position:absolute;width:210px;height:166px;background:#1e212a;border:1px solid #414552;border-radius:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;box-shadow:0 6px 16px #0003}
+.card b{font-size:19px}
+.card small{font-size:15px}
+.selected{border:2px solid #ffda59;background:#2b2922;box-shadow:0 0 0 5px #ffda5918}
+.tag{position:absolute;bottom:-14px;border-radius:20px;font-weight:650;background:#ffda59;color:#1a1912;padding:5px 13px;font-size:13px}
+.avatar{display:grid;place-items:center;height:62px}
+footer{position:absolute;bottom:26px;left:32px;color:#a5aabd;font-size:14px}
+aside{border-left:1px solid #343640;padding:0 26px 24px;display:flex;flex-direction:column;background:#181b22}
+.head{height:100px;border-bottom:1px solid #343640;margin-bottom:20px}
+h2{font-size:23px;margin:0 0 3px}
+.msg{line-height:1.48;margin:6px 0 15px;padding:11px 16px;border-radius:4px 17px 17px;background:#282c37;width:fit-content;max-width:94%}
+.me{background:#343b52;border-radius:17px 4px 17px 17px;margin-left:auto}
+.you{text-align:right}
+.label{font-size:14px;font-weight:600;color:#c7cddd}
+.input{padding:15px 16px;border:1px solid #414550;border-radius:14px;color:#a9afc0;margin-top:14px}
+.talk{background:#ffda59;color:#191a21;border-radius:15px;height:56px;justify-content:center;font-weight:650;font-size:17px}
+button,select,input{font:inherit;color:inherit;background:transparent;border:0;cursor:pointer}
+input{min-width:0;flex:1;cursor:text}
+select,#mute{font-size:14px;padding:8px;border:1px solid #414550;background:#20232c;border-radius:12px;max-width:52%}
+button:disabled{opacity:.6;cursor:default}
+section,aside{min-height:0;min-width:0}
+#map{height:calc(100% - 58px);overflow:auto;display:flex}
+#tree{margin:auto;position:relative;flex:none}
+#tree>svg{position:absolute;inset:0}
+.card:hover{border-color:#ffda59}
+.card small,#role{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:185px;display:block}
+.card .model{font-size:13px;color:#ffda59}
+.card .state{position:absolute;top:10px;right:12px;font-size:12px;color:#75e7c3}
+.head{flex:none}
+#chat{overflow:auto;flex:1;overflow-wrap:anywhere;padding-right:4px}
+.msg{white-space:pre-wrap}
+.error,#notice{color:#ffbf88}
+#notice:not(:empty){padding:8px 0}
+.controls{padding:12px 0}
+.talk{flex:none}
+.talk.live{background:#76e4c9}
+@media(max-width:850px){
+  main{grid-template-columns:100%;grid-template-rows:35% 65%;height:calc(100dvh - 52px)}
+  header{padding:0 10px;height:52px;font-size:0;gap:0}
+  .logo{font-size:18px}
+  aside{padding:0 14px 8px}
+  .head{height:62px;margin-bottom:6px}
+  #role{max-width:120px}
+  #portrait{display:none}
+  footer{display:none}
+  #map{height:100%}
+  #tree{zoom:.68}
+  .input{padding:8px;margin-top:6px}
+  .talk{height:44px}
+  .controls{padding:4px 0}
+}
+.card{scroll-margin:24px}

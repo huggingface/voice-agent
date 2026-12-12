@@ -41,6 +41,10 @@ The mascot appears in the bottom-right corner of your screen (on macOS, grant mi
 - *"Use a dark theme instead"* — steers a running job mid-turn (or queues a follow-up for the next turn).
 - *"Make me a red alert tool in the style of the celebration tool"* — builds a new voice tool in `~/.local/share/voice-agent/tools/` and loads it as soon as the job finishes.
 
+## Voice Team demo
+
+Run `uv run python -m voice_agent.team` from a checkout and open [the team map](http://127.0.0.1:8787). Create a hierarchy by voice, pick a model for each agent, and switch between their conversations. See [setup, sample commands and limitations](docs/voice-team.md).
+
 ## Features & Controls
 
 - **Auto-mode coding jobs:** Claude Code, Codex, and OpenCode run with automatic permission review inside the job workspace (`~/.local/share/voice-agent/workspaces/`). Permission requests show **Allow** / **Deny** buttons in the speech bubble; answer agent questions by voice. See [`docs/jobs.md`](docs/jobs.md).
