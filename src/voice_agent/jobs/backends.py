@@ -158,7 +158,7 @@ class CodexBackend:
                 await self.io.send({"id": item["id"], "error": {
                     "code": -32601, "message": "Request unavailable during initialization"}})
 
-    async def run(self, prompt, cwd, session_id, emit):
+    async def run(self, prompt, cwd, session_id, emit, *, model=None):
         if not self.io.process:
             await self.io.start("codex", "app-server", cwd=cwd)
             await asyncio.wait_for(self._call("initialize", {"clientInfo": {
@@ -169,6 +169,8 @@ class CodexBackend:
             # needs an interactive policy and an enforceable sandbox boundary.
             params = {"cwd": cwd, "approvalPolicy": "on-request",
                       "approvalsReviewer": "auto_review", "sandbox": "workspace-write"}
+            if model:
+                params["model"] = model
             if session_id:
                 params["threadId"] = session_id
             data = await self._call(method, params)
@@ -278,7 +280,7 @@ class ClaudeBackend:
         self.session_id = None
         self._requests = {}
 
-    async def run(self, prompt, cwd, session_id, emit):
+    async def run(self, prompt, cwd, session_id, emit, *, model=None):
         try:
             import claude_agent_sdk as sdk
         except ImportError:
@@ -302,6 +304,8 @@ class ClaudeBackend:
             options = {"cwd": cwd, "permission_mode": "auto", "can_use_tool": can_use_tool,
                        "include_partial_messages": True,
                        "max_buffer_size": CLAUDE_MAX_MESSAGE_BYTES}
+            if model:
+                options["model"] = model
             if session_id:
                 options["resume"] = session_id
             self.client = sdk.ClaudeSDKClient(options=sdk.ClaudeAgentOptions(**options))
