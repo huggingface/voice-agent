@@ -697,16 +697,17 @@ class App:
                 await self.session.ws.close()  # job news waits; it is announced again on resume
         elif msg["type"] == "resume" and self.paused:
             if self._auth_failed:
-                token = hf_token()
+                token = hf_token(self.session.url)
                 try:
                     require_hf_token(self.session.url, token)
                 except AuthenticationError as e:
                     log.error("%s", e)
-                    await self.face.send(type="bubble", text=str(e), links=[])
+                    await self.face.send(type="auth_status", text=str(e))
                     await self.face.send(type="paused")
                     return
                 self.session.token = token
                 self._auth_failed = False
+                await self.face.send(type="auth_status", text="")
             self.paused = False
             self.face.last.pop("paused", None)
             self._awake.set()
@@ -837,7 +838,7 @@ class App:
                               "click the mascot or choose Resume to try again.", e)
                     await self._control({"type": "pause"})
                     await self.face.send(type="paused")
-                    await self.face.send(type="bubble", text=f"{e} Voice paused. Click to retry after fixing access.", links=[])
+                    await self.face.send(type="auth_status", text=f"{e} Voice paused. Click to retry after fixing access.")
                 except Exception as e:
                     log.warning("voice connection lost (%s); reconnecting", e)
                 if not self.paused:
@@ -881,7 +882,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     if (a.codex_app or a.claude_app) and sys.platform != "darwin":
         p.error("Desktop app modes currently support macOS")
-    token = hf_token()
+    token = hf_token(a.url)
     try:
         require_hf_token(a.url, token)
     except AuthenticationError as e:

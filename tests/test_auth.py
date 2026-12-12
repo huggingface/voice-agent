@@ -77,7 +77,13 @@ def test_only_default_hosted_http_endpoint_requires_login(url, needs_login):
     require_hf_token(url, "fake-token")
 
 
-def test_custom_anonymous_cli_still_starts(credentials, monkeypatch):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_custom_anonymous_cli_still_starts(credentials, tmp_path, monkeypatch, explicit):
+    saved = tmp_path / "custom-token"
+    saved.write_text("saved-HF-login")
+    monkeypatch.setenv("HF_TOKEN_PATH", str(saved))
+    if explicit:
+        monkeypatch.setenv("HF_TOKEN", "custom-endpoint-token")
     started = []
 
     class AppWithoutDevices:
@@ -100,7 +106,46 @@ def test_custom_anonymous_cli_still_starts(credentials, monkeypatch):
     monkeypatch.setitem(sys.modules, "webview", None)
     monkeypatch.setattr(sys, "argv", ["hf-voice-agent", "--no-window", "--url", "http://localhost:8080"])
     app_module.main()
-    assert started == [("http://localhost:8080", None), "running"]
+    assert started == [("http://localhost:8080", "custom-endpoint-token" if explicit else None), "running"]
+
+
+@pytest.mark.parametrize("url, uses_saved", [
+    (HOSTED_HF_VOICE, True),
+    ("https://other.endpoints.huggingface.cloud/", True),
+    ("wss://other.endpoints.huggingface.cloud/v1/realtime", True),
+    ("http://other.endpoints.huggingface.cloud/", False),
+    ("ws://other.endpoints.huggingface.cloud/v1/realtime", False),
+    ("https://endpoints.huggingface.cloud.example/", False),
+    ("https://not-endpoints.huggingface.cloud/", False),
+    ("https://third-party.hf.space/", False),
+    ("https://custom.example/", False),
+])
+def test_saved_login_is_scoped_to_secure_hf_endpoints(credentials, tmp_path, monkeypatch, url, uses_saved):
+    saved = tmp_path / "hf-token"
+    saved.write_text("saved-HF-login")
+    monkeypatch.setenv("HF_TOKEN_PATH", str(saved))
+    assert hf_token(url) == ("saved-HF-login" if uses_saved else None)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_custom_endpoint_resume_does_not_pick_up_saved_hf_login(credentials, tmp_path, monkeypatch, explicit):
+    saved = tmp_path / "hf-token"
+    saved.write_text("saved-HF-login")
+    monkeypatch.setenv("HF_TOKEN_PATH", str(saved))
+    if explicit:
+        monkeypatch.setenv("HF_TOKEN", "custom-endpoint-token")
+
+    async def run():
+        monkeypatch.setattr("voice_agent.tools.TOOLS_DIR", tmp_path / "tools")
+        app = App("https://custom.example/", "rejected", jobs=object(), agents=[])
+        app.paused = app._auth_failed = True
+        app._awake.clear()
+        await app._control({"type": "resume"})
+        assert app.session.token == ("custom-endpoint-token" if explicit else None)
+        assert not app.paused and app._awake.is_set()
+        assert app.face.last["auth_status"] == {"type": "auth_status", "text": ""}
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -184,7 +229,7 @@ def test_transient_failure_retries_auth_failure_pauses_and_resume_reloads_login(
 
         async def send(**msg):
             messages.append(msg)
-            if msg["type"] == "bubble" and app.paused:
+            if msg["type"] == "auth_status" and app.paused:
                 auth_paused.set()
 
         async def no_server():
@@ -233,13 +278,17 @@ def test_auth_pause_and_hint_replay_if_the_window_connects_later():
         face = FaceServer(port=0)
         await face.start()
         try:
+            permission = {"type": "bubble", "text": "Allow editing /site/index.html?", "links": [],
+                          "ask": {"job_id": "j", "request_id": "q"}}
+            await face.send(**permission)
             await face.send(type="paused")
-            await face.send(type="bubble", text="Sign in with uvx hf auth login", links=[])
+            await face.send(type="auth_status", text="Sign in with uvx hf auth login")
             port = face._runner.addresses[0][1]
             async with aiohttp.ClientSession() as http:
                 async with http.ws_connect(f"http://127.0.0.1:{port}/ws") as ws:
+                    assert await ws.receive_json() == permission
                     assert await ws.receive_json() == {"type": "paused"}
-                    assert "uvx hf auth login" in (await ws.receive_json())["text"]
+                    assert await ws.receive_json() == {"type": "auth_status", "text": "Sign in with uvx hf auth login"}
         finally:
             await face.stop()
 

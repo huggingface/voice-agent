@@ -42,6 +42,11 @@
   .bub .sb[hidden] { display: none; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
   .btns:empty { display: none; }
+  .auth-status { border-top: 2px solid #000; margin-top: 9px; padding-top: 7px; max-height: 5.8em; overflow-y: auto; }
+  .auth-status::-webkit-scrollbar { width: 4px; }
+  .auth-status::-webkit-scrollbar-thumb { background: #000; }
+  .body:empty ~ .auth-status { border-top: 0; margin-top: 0; padding-top: 0; }
+  .auth-status[hidden] { display: none; }
   .pbtn { font-family: var(--pixel); font-size: 11px; padding: 4px 8px 3px; border: 2px solid #000; background: #fff; color: #000;
           cursor: pointer; box-shadow: 2px 2px 0 #000; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pbtn.dark { background: #000; color: #fff; }
@@ -239,10 +244,12 @@
   }
 
   // the agent's bubble: spoken text streams in; display() and permission questions add buttons
-  let agentBub = null, raw = '', newTurn = true, hideTimer = null, pendingAsk = null, bubbleResponseId = ''
+  let agentBub = null, raw = '', newTurn = true, hideTimer = null, pendingAsk = null, bubbleResponseId = '', authStatus = ''
   function agentBubble() {
     if (!agentBub) {
       agentBub = makeBubble('agent', CHARS[key].name, false); stack.append(agentBub)
+      const status = document.createElement('div'); status.className = 'auth-status'; status.setAttribute('role', 'status')
+      status.textContent = authStatus; status.hidden = !authStatus; agentBub.append(status)
       // scrolling back through a long reply keeps it up for another 8 s
       agentBub.querySelector('.body').addEventListener('scroll', () => drawBar(agentBub), { passive: true })
       agentBub.querySelector('.body').addEventListener('wheel', () => { if (voice !== 'speaking') hideAgentLater() }, { passive: true })
@@ -300,7 +307,7 @@
   }
   function hideAgentLater() {  // spoken lines fade after a while; bubbles with buttons stay
     clearTimeout(hideTimer)
-    if (agentBub && !agentBub.querySelector('.btns').children.length)
+    if (agentBub && !authStatus && !agentBub.querySelector('.btns').children.length)
       hideTimer = setTimeout(() => { if (agentBub) { agentBub.remove(); agentBub = null } }, 8000)
   }
 
@@ -439,6 +446,14 @@
       }
     }
     else if (msg.type === 'bubble') { showAgent(msg.text, msg.links, false, msg.ask); newTurn = true; hideAgentLater() }
+    else if (msg.type === 'auth_status') {
+      authStatus = msg.text || ''
+      if (authStatus || agentBub) {
+        const b = agentBubble(), status = b.querySelector('.auth-status')
+        status.textContent = authStatus; status.hidden = !authStatus
+        fitAgent(b, false); hideAgentLater()
+      }
+    }
     else if (msg.type === 'files') addFiles(msg.paths || [], dropAt)
     else if (msg.type === 'attached') attached(msg.paths || [], msg.kind || 'file')
     else if (msg.type === 'paused') { if (!paused) setPaused(true) }  // the voice agent paused itself

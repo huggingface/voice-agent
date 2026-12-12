@@ -14,10 +14,16 @@ class AuthenticationError(ConnectionError):
     """Credentials or endpoint access need user action, not automatic retries."""
 
 
-def hf_token() -> str | None:
-    """Use HF_TOKEN first, then the standard HF token file locations."""
+def hf_token(url: str = HOSTED_HF_VOICE) -> str | None:
+    """Use explicit HF_TOKEN anywhere; saved HF login only on secure HF endpoints."""
     if token := os.environ.get("HF_TOKEN", "").strip():
         return token
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".")
+    if parsed.scheme not in {"https", "wss"} or not (
+        host == "endpoints.huggingface.cloud" or host.endswith(".endpoints.huggingface.cloud")
+    ):
+        return None
     cache = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
     home = Path(os.environ.get("HF_HOME") or cache / "huggingface").expanduser()
     path = Path(os.environ.get("HF_TOKEN_PATH") or home / "token").expanduser()

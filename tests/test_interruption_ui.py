@@ -101,3 +101,31 @@ def test_history_replays_old_corrections_without_animation(page):
     page.locator("#copy").click()
     copied = page.evaluate("window.copied")
     assert "Hello there." in copied and "More words." not in copied and "Wait!" in copied
+
+
+@pytest.mark.parametrize("auth_first", [False, True])
+def test_auth_status_preserves_permission_text_and_button_target(page, auth_first):
+    page.set_viewport_size({"width": 340, "height": 440})  # the native window's default size
+    page.goto((FACE / "index.html").as_uri())
+    page.evaluate("window.sent = []; send = msg => window.sent.push(msg)")
+    permission = {"type": "bubble", "text": "Allow editing /site/index.html?", "links": [],
+                  "ask": {"job_id": "j", "request_id": "q"}}
+    auth = {"type": "auth_status", "text": "HF-voice rejected your credentials (HTTP 401). Run `uvx hf auth login` "
+            "and check that your token/account can access the endpoint. HF_TOKEN overrides the saved login; "
+            "update or unset it and restart if it is set. Voice paused. Click to retry after fixing access."}
+    # Also covers a question arriving after an auth failure, including replay order.
+    send(page, *([auth, permission] if auth_first else [permission, auth]), {"type": "paused"})
+    assert page.locator(".bub.agent .body").text_content() == permission["text"]
+    assert page.locator(".auth-status").text_content() == auth["text"]
+    assert page.locator(".btns").all_text_contents() == ["ALLOWDENY"]
+    assert page.locator(".auth-status button").count() == 0
+    assert page.locator(".bub.agent .body").bounding_box()["y"] >= 0
+    status = page.locator(".auth-status")
+    assert status.evaluate("e => e.scrollHeight > e.clientHeight")
+    status.evaluate("e => e.scrollTop = e.scrollHeight")
+    assert status.evaluate("e => e.scrollTop > 0")
+    page.get_by_role("button", name="ALLOW", exact=True).click()
+    assert page.evaluate("window.sent.at(-1)") == {"type": "answer", "job_id": "j", "request_id": "q", "allow": True}
+    assert page.locator(".auth-status").is_visible()
+    send(page, {"type": "auth_status", "text": ""})
+    assert page.locator(".auth-status").is_hidden()
