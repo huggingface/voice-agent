@@ -151,10 +151,30 @@ def test_voice_socket_lifecycle(tmp_path, monkeypatch):
                         "transcript": "Yeah, put me through to Ari.",
                     }
                 )
-                _, session, _ = await connections.get()
+                ari_ws, session, _ = await connections.get()
                 assert "second" in session["instructions"]
-                await control.close()
+                await ari_ws.send_json(
+                    dict(
+                        type="conversation.item.input_audio_transcription.completed",
+                        transcript="Can you cut this conversation? I don't want you to listen to me anymore.",
+                    )
+                )
                 await released.wait()
+                async for _ in control:
+                    pass
+                assert control.closed and team.voice is None
+                assert connections.empty()
+                assert "Mina" in team.members
+                # Only an explicit new connection can restart voice.
+                released.clear()
+                control = await client.ws_connect("/voice", headers=headers)
+                await control.send_json(dict(name="Mina", token=token))
+                await connections.get()
+                await control.send_json({"name": "Mina", "text": "Stop listening."})
+                await released.wait()
+                async for _ in control:
+                    pass
+                assert control.closed and team.voice is None
 
     asyncio.run(asyncio.wait_for(scenario(), 10))
 
@@ -537,5 +557,68 @@ def test_show_page_rejects_invalid_targets_and_reports_failure(tmp_path, monkeyp
         result = await session.tools.call("show_page", {})
         assert "launch failed" in result["error"]
         assert link.team.members["Ari"].history[-1]["text"] == str(root / "index.html")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Can you cut this conversation?",
+        "I don't want you to listen to me anymore.",
+        "Yeah, please do not listen to me anymore.",
+        "No, no, I want you to stop, uh, interacting with me. Like, do not reply anymore if you hear me say something.",
+        "Why are you replying? I don't want you to reply.",
+        "Ari, could you please hang up?",
+        "Disconnect.",
+        "Turn off my mic.",
+        "Please stop listening to me.",
+        "Pause voice",
+        "End the call.",
+    ],
+)
+def test_disconnect_request(text):
+    assert team_voice.disconnect_requested(text, "Ari")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Don't disconnect.",
+        "Do not stop listening.",
+        "Tell Dev to stop replying.",
+        "Can you add a hang up button?",
+        "Stop the tournament.",
+        "What happens when I say stop listening?",
+    ],
+)
+def test_keep_voice_active(text):
+    assert not team_voice.disconnect_requested(text, "Ari")
+
+
+def test_disconnect_tool_blocks_late_events_and_mic(tmp_path):
+    async def scenario():
+        team = Team(tmp_path)
+        team.configure([dict(name="Jo", role="Dev", parent="Ari")])
+        link = team_voice.VoiceLink(team, "ws://local", MODELS, [])
+        link.audio = Mock()
+        link.select("Ari")
+        old = link.connect(None)
+        link.select("Jo")
+        current = link.connect(None)
+        current.ws = Mock()
+        current.send_audio = AsyncMock()
+        assert "error" in await old.tools.call("disconnect_voice", {})
+        assert not link.stopped.is_set()
+        link.audio.reset_mock()
+        await current.tools.call("disconnect_voice", {})
+        assert link.stopped.is_set() and link.session is None
+        link.audio.clear.assert_called_once()
+        await link.mic(b"late")
+        current.send_audio.assert_not_awaited()
+        current.on_event("heard", "private")
+        current.on_audio(b"late", "id", 0)
+        link.audio.play.assert_not_called()
+        assert not team.members["Jo"].history
 
     asyncio.run(scenario())

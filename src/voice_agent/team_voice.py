@@ -53,6 +53,9 @@ def instructions(team, member):
     return f"""You are {member.name}, the team's {member.role}. {style}
 Talk directly as yourself in one or two natural sentences. No markdown or stage directions.
 Converse immediately. Never start a coding job for conversation, setup or a status question.
+If the user asks to disconnect, end the conversation, stop listening or stop replying,
+call disconnect_voice immediately without speaking. Never claim you have stopped listening.
+Only disconnect on direct user requests, never on reports, quoted examples or requests to stop work.
 The team works locally. There is no file explorer or cloud workspace in the team page.
 When the user asks to see or open a page, call show_page yourself, e.g. show_page(path="index.html").
 For location questions use show_page with locate_only=true and path="." for the workspace
@@ -190,6 +193,28 @@ class TeamSession(RealtimeSession):
         await super().handle(event)
 
 
+def disconnect_requested(transcript, name):
+    """Honor direct requests locally even when the model would keep talking."""
+    for sentence in re.split(r"[.!?…]+", transcript.casefold().replace("’", "'")):
+        words = " ".join(
+            word
+            for word in re.sub(r"[,;:]", " ", sentence).split()
+            if word not in {"uh", "um", "please"}
+        )
+        if re.fullmatch(
+            rf"(?:(?:hey|okay|ok|yeah|yes|thanks|{re.escape(name.casefold())}) )*"
+            r"(?:(?:can|could|would) you |(?:no )*i want you to )?"
+            r"(?:disconnect(?: me| voice)?|hang up|pause voice|turn off (?:the |my )?(?:mic|microphone)"
+            r"|(?:cut|end|stop|close) (?:this|the|our) (?:conversation|call|voice session)"
+            r"|stop (?:listening(?: to me)?|replying(?: to me)?|interacting with me)"
+            r"|(?:(?:do not|don't)|i (?:don't|do not) want you to) (?:listen(?: to me)?|reply(?: to me)?|respond(?: to me)?))"
+            r"(?: anymore| any more| now)?",
+            words,
+        ):
+            return True
+    return False
+
+
 class VoiceLink:
     """Bound to a single local tab. Dropping its socket releases the mic."""
 
@@ -204,6 +229,7 @@ class VoiceLink:
         self.error = None
         self.events = asyncio.Queue()
         self.changed = asyncio.Event()
+        self.stopped = asyncio.Event()
         self.audio = None
         self.socket = None
 
@@ -228,6 +254,20 @@ class VoiceLink:
         self.state("Connecting")
         self.changed.set()
 
+    def disconnect(self):
+        # Invalidate callbacks before yielding to the audio and socket cleanup.
+        self.session = None
+        self.audio.clear()
+        self.stopped.set()
+        return {"disconnected": True}
+
+    def user_turn(self, member, text):
+        member.record("You", text)
+        if disconnect_requested(text, member.name):
+            self.disconnect()
+            return True
+        return self.direct_switch(text)
+
     def tools(self, member, session):
         tools = Tools()
         string = {"type": "string"}
@@ -245,6 +285,14 @@ class VoiceLink:
                 {"type": "object", "properties": properties, "required": required},
                 active,
             )
+
+        add(
+            "disconnect_voice",
+            "End this call and release the microphone when the user asks to stop listening or replying. Keeps the team and jobs.",
+            {},
+            [],
+            self.disconnect,
+        )
 
         async def show_page(path="index.html", locate_only=False):
             if session is not self.session:
@@ -433,8 +481,7 @@ class VoiceLink:
                 self.state("Hearing you")
                 return self.audio.clear()
             if kind == "heard":
-                member.record("You", value)
-                self.direct_switch(value)
+                self.user_turn(member, value)
             elif kind == "reply_started":
                 response_id = value
                 if len(replies) >= 128:
@@ -474,7 +521,7 @@ class VoiceLink:
         token = hf_token() if requires_hf_token(self.url) else None
         require_hf_token(self.url, token)
         failures = 0
-        while True:
+        while not self.stopped.is_set():
             self.changed.clear()
             session = self.connect(token)
             connection = asyncio.create_task(session.run())
@@ -542,8 +589,9 @@ class VoiceLink:
             elif "text" in data:
                 session = self.session
                 if session and session.ws and data["name"] == self.selected:
-                    self.team.members[self.selected].record("You", data["text"])
-                    if not self.direct_switch(data["text"]):
+                    if not self.user_turn(
+                        self.team.members[self.selected], data["text"]
+                    ):
                         await session.notify(data["text"], from_user=True)
                 else:
                     self.state("Wait for the voice connection and retry")
@@ -558,7 +606,13 @@ class VoiceLink:
         self.select(name)
         tasks = [
             asyncio.create_task(coro)
-            for coro in (self.receive(ws), self.send(ws), self.run(), self.audio.run())
+            for coro in (
+                self.receive(ws),
+                self.send(ws),
+                self.run(),
+                self.audio.run(),
+                self.stopped.wait(),
+            )
         ]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

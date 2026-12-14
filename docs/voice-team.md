@@ -11,6 +11,13 @@ canceller and speaker. The browser displays the reporting tree and transcript.
    answer and keep talking. You can interrupt. **Mute speaker** only silences
    playback. **Pause voice** or closing the tab stops microphone capture.
 
+Say “Stop listening”, “Hang up” or “End this conversation” to any teammate.
+You can also type it during a call. Once the request is recognized, the app
+closes voice and releases the mic. Check for **Start voice** before speaking
+privately. Speech recognition can be delayed or miss a request. For immediate
+privacy click **Pause voice** or close the tab. Only **Start voice** resumes
+capture. Your team, conversation history and background jobs stay in place.
+
 While voice is active, microphone audio streams to the voice endpoint. Typed
 messages join the conversation. With voice paused, text goes directly to the
 coding agent. Use `--port 8788` if the default port is busy. Stop the server
