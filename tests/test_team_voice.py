@@ -135,7 +135,7 @@ def test_voice_socket_lifecycle(tmp_path, monkeypatch):
                 assert "error" in await old.tools.call("start_work", {"task": "stale"})
                 old.on_audio(b"old", "id", 0)
                 assert output.empty()
-                await control.send_json({"select": "Ari"})
+                await control.send_json({"name": "Mina", "text": "Hey, put me Ari."})
                 _, session, _ = await connections.get()
                 assert "second" in session["instructions"]
                 await control.close()
@@ -261,3 +261,49 @@ def test_nested_reports_reach_ari_without_private_chat(tmp_path):
         assert not joe.history
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "hey, put me ari",
+        "Hey Rev, could you please put me through to Ari?",
+        "Put me back to the orchestrator, please.",
+        "Switch me to Ari.",
+        "Put Ari on, please!",
+        "Can I speak to Ari?",
+        "Connect me with Ari.",
+    ],
+)
+def test_explicit_spoken_handoff(tmp_path, request_text):
+    team = Team(tmp_path)
+    team.configure([dict(name="Rev", role="Reviewer", parent="Ari")])
+    link = team_voice.VoiceLink(team, "ws://local", MODELS, [])
+    link.audio = Mock()
+    link.select("Rev")
+    session = link.connect(None)
+    session.on_event("heard", request_text)
+    assert link.selected == "Ari"
+    assert link.connect(None).greeting
+    assert not team.tasks
+
+
+def test_named_assignment_and_ambiguous_role_do_not_switch(tmp_path):
+    team = Team(tmp_path)
+    team.configure(
+        [dict(name=name, role="Reviewer", parent="Ari") for name in ("Rev", "Kai")]
+    )
+    link = team_voice.VoiceLink(team, "ws://local", MODELS, [])
+    link.audio = Mock()
+    link.select("Ari")
+    session = link.connect(None)
+    for utterance in (
+        "Hey, ask Rev to review this.",
+        "Tell Kai to talk to Rev.",
+        "Don't put me through to Rev.",
+        "Hey, put me through to the reviewer.",
+    ):
+        session.on_event("heard", utterance)
+        assert link.selected == "Ari" and link.session is session
+    session.on_event("heard", "Hey Ari, put me through to Rev.")
+    assert link.selected == "Rev"

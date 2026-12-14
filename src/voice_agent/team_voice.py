@@ -49,7 +49,9 @@ def instructions(team, member):
 Talk directly as yourself in one or two natural sentences. No markdown or stage directions.
 Converse immediately. Never start a coding job for conversation, setup or a status question.
 Use configure_team to create or reorganize people. Ari is already the orchestrator.
-Stay in this conversation. You direct the team. Never transfer the user.
+Stay with the user while delegating. The app switches speakers on explicit requests like
+"put me through to the reviewer". If a switch request reaches you, the name was unclear
+or already selected. Ask for an exact name or unique role. Do not start any work for it.
 When the user asks you to ask, tell or have another agent do something, call delegate_task
 with that agent and the complete instruction, including repo, PR number and constraints.
 Resolve names and roles from the roster. Use team_status if unsure who should get the task.
@@ -241,20 +243,29 @@ class VoiceLink:
                 await session.notify("Work report: " + text[:1500])
 
     def direct_switch(self, transcript):
-        # Only an explicit user utterance may move the mic. A model tool,
-        # delegation request or worker report can never select a different agent.
+        # Match a whole user request, never a fragment in an assignment or report.
+        words = " ".join(re.sub(r"[,.:;!?…]+", " ", transcript).casefold().split())
         match = re.fullmatch(
-            r"(?:(?:please|let me|can I|I want to) )?(?:talk|speak|switch) to (.+?)"
-            r"(?:,? please)?[.!?]*",
-            transcript.strip(),
-            re.IGNORECASE,
+            r"(?:(?:hey|hi|okay|ok) )?"
+            rf"(?:{re.escape(self.selected.casefold())} )?"
+            r"(?:(?:can|could|would) you )?(?:please )?"
+            r"(?:"
+            r"(?:(?:let me|can i|could i|i want to|i'd like to) )?(?:talk|speak|switch) to (.+?)"
+            r"|(?:put|connect|switch|transfer) me (?:(?:through to|on with|back to|with|to) )?(.+?)"
+            r"|put (.+?) on"
+            r")(?: please)?",
+            words,
         )
         if match:
             with suppress(ValueError):
-                target = self.team.resolve(match[1])
+                target = self.team.resolve(
+                    next(group for group in match.groups() if group)
+                )
                 if target.name != self.selected:
                     self.select(target.name)
                     self.greet = True
+                    return True
+        return False
 
     def connect(self, token):
         member = self.team.members[self.selected]
@@ -357,7 +368,8 @@ class VoiceLink:
                 session = self.session
                 if session and session.ws and data["name"] == self.selected:
                     self.team.members[self.selected].record("You", data["text"])
-                    await session.notify(data["text"], from_user=True)
+                    if not self.direct_switch(data["text"]):
+                        await session.notify(data["text"], from_user=True)
                 else:
                     self.state("Wait for the voice connection and retry")
 

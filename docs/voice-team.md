@@ -27,6 +27,7 @@ with Ctrl+C.
    You stay with Ari. Check the assignment in Kai’s transcript, or ask Ari
    “What is Kai working on?” Ari receives both Kai’s and Mina’s reports.
 5. Click Mina’s card or say “Talk to Mina.” Ask “Which edge cases did you check?”
+   To go back, say “Hey, put me Ari” or “Put me through to the orchestrator.”
 6. “Set Mina to Opus 5.5.” The model menu also works. Changing the coding model
    starts a new provider session with up to 14 recent messages of context.
 7. “Talk to Ari.” Then “Move Mina directly under you.”
