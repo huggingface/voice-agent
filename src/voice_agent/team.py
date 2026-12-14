@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -12,6 +13,8 @@ from uuid import uuid4
 from aiohttp import web
 
 from .jobs.backends import BACKENDS
+from .auth import HOSTED_HF_VOICE
+from .team_voice import VoiceLink, SPEAKERS
 
 MODELS = {
     "Astra 6.3": ("codex", "gpt-6.3-astra"),
@@ -32,6 +35,7 @@ class Member:
     history: list[dict] = field(default_factory=list)
     session: str | None = None
     busy: bool = False
+    personality: str = ""
 
     def record(self, sender, text):
         self.history.append({"sender": sender, "text": text})
@@ -75,6 +79,7 @@ class Team:
         self.run = run
         self.members = {ROOT: Member(ROOT, "Orchestrator", None, "Astra 6.3")}
         self.tasks = set()
+        self.voice = None
 
     def configure(self, changes):
         """Validate the entire proposed graph before changing any live sessions."""
@@ -85,7 +90,7 @@ class Team:
             name, role, parent = item["name"], item["role"], item["parent"]
             if not re.fullmatch(
                 r"[A-Za-z][A-Za-z0-9-]{0,17}", name
-            ) or name.lower() in {"ari", "you", "system", "error"}:
+            ) or name.lower() in {"ari", "you", "system", "error", "voice"}:
                 raise ValueError("Choose a short unique agent name")
             if (
                 not isinstance(role, str)
@@ -97,7 +102,10 @@ class Team:
             model = item.get("model") or (existing or self.members[ROOT]).model
             if model not in MODELS or (existing and existing.busy):
                 raise ValueError(f"Unknown model or busy agent: {name}")
-            proposed[name] = Member(name, role, parent, model)
+            style = item.get("personality", existing.personality if existing else "")
+            if not isinstance(style, str) or len(style) > 400:
+                raise ValueError("Use a short personality description")
+            proposed[name] = Member(name, role, parent, model, personality=style)
         graph = self.members | proposed
         if len(graph) > 12 or len({n.lower() for n in graph}) != len(graph):
             raise ValueError("Use up to 12 agents with distinct names")
@@ -111,6 +119,7 @@ class Team:
         for name, updated in proposed.items():
             current = self.members.setdefault(name, updated)
             current.role, current.parent = updated.role, updated.parent
+            current.personality = updated.personality
             self.set_model(current, updated.model)
 
     def set_model(self, member, model):
@@ -126,7 +135,8 @@ class Team:
             raise ValueError(f"{member.name} is busy or the message is empty")
         member.busy = True
         context = member.history[-14:]
-        member.record(sender, text)
+        if sender != "Voice":
+            member.record(sender, text)
         task = asyncio.create_task(self.work(member, sender, text, context))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -154,8 +164,7 @@ Current request from {sender}: {json.dumps(text)}"""
                     re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
                 )
             except json.JSONDecodeError:
-                member.record(member.name, raw)
-                return
+                response = {"reply": raw}
             reply = response["reply"]
             if not isinstance(reply, str) or not reply.strip():
                 raise ValueError("Missing spoken reply")
@@ -181,10 +190,17 @@ Current request from {sender}: {json.dumps(text)}"""
             member.record("Error", str(exc) or type(exc).__name__)
         finally:
             member.busy = False
-            if sender != "You":
-                report = member.history[-1]
-                prefix = "Error: " if report["sender"] == "Error" else ""
-                self.members[sender].record(member.name, prefix + report["text"])
+        if member.history:
+            report = member.history[-1]
+            prefix = "Error: " if report["sender"] == "Error" else ""
+            text = prefix + report["text"]
+            if sender not in ("You", "Voice"):
+                parent = self.members[sender]
+                parent.record(member.name, text)
+                if self.voice:
+                    await self.voice.report(parent, member.name + ": " + text)
+            if self.voice:
+                await self.voice.report(member, text)
 
     async def close(self, app=None):
         for task in self.tasks:
@@ -192,7 +208,9 @@ Current request from {sender}: {json.dumps(text)}"""
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
 
-def create_app(team, port):
+def create_app(team, port, url=HOSTED_HF_VOICE, speakers=None):
+    if speakers is None:
+        speakers = SPEAKERS if url == HOSTED_HF_VOICE else ()
     token = secrets.token_urlsafe()
     host = f"127.0.0.1:{port}"
 
@@ -209,6 +227,31 @@ def create_app(team, port):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Frame-Options"] = "DENY"
         return response
+
+    async def voice(request):
+        ws = web.WebSocketResponse(heartbeat=5, max_msg_size=16384)
+        await ws.prepare(request)
+        try:
+            first = await ws.receive_json(timeout=5)
+            if first.get("token") != token or first.get("name") not in team.members:
+                await ws.close(code=1008)
+                return ws
+            if team.voice:
+                await ws.send_json({"error": "Voice is active in another tab."})
+                return ws
+            link = team.voice = VoiceLink(team, url, MODELS, speakers)
+            try:
+                link.choices = {
+                    name: speaker
+                    for name, speaker in first.get("choices", {}).items()
+                    if name in team.members and speaker in speakers
+                }
+                await link.serve(ws, first["name"])
+            finally:
+                team.voice = None
+        finally:
+            await ws.close()
+        return ws
 
     async def index(request):
         return web.Response(
@@ -230,6 +273,7 @@ def create_app(team, port):
         return web.json_response(
             dict(
                 models=list(MODELS),
+                speakers=speakers,
                 members=[
                     dict(**member.info(), history=member.history)
                     for member in team.members.values()
@@ -239,6 +283,7 @@ def create_app(team, port):
 
     app = web.Application(middlewares=[local_only], client_max_size=16384)
     app.router.add_get("/", index)
+    app.router.add_get("/voice", voice)
     for asset in (
         "characters.js",
         "team.js",
@@ -252,6 +297,12 @@ def create_app(team, port):
         app.router.add_get("/" + asset, serve)
     app.router.add_get("/team", state)
     app.router.add_post("/team", state)
+
+    async def shutdown(app):
+        if team.voice and team.voice.socket:
+            await team.voice.socket.close(code=1001)
+
+    app.on_shutdown.append(shutdown)
     app.on_cleanup.append(team.close)
     return app
 
@@ -259,10 +310,16 @@ def create_app(team, port):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument(
+        "--url", default=os.environ.get("HF_VOICE_URL", HOSTED_HF_VOICE)
+    )
+    parser.add_argument("--speakers", nargs="+", help="Supported realtime speaker IDs")
     args = parser.parse_args()
     workspace = Path.home() / ".local/share/voice-agent/teams" / uuid4().hex[:12]
     workspace.mkdir(parents=True)
     print(f"Shared workspace: {workspace}", flush=True)
     web.run_app(
-        create_app(Team(workspace), args.port), host="127.0.0.1", port=args.port
+        create_app(Team(workspace), args.port, args.url, args.speakers),
+        host="127.0.0.1",
+        port=args.port,
     )

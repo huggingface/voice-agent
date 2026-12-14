@@ -1,12 +1,10 @@
 const $ = selector => document.querySelector(selector)
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
-const synth = window.speechSynthesis
 const talk = $('.talk')
 const input = $('input')
 const notice = $('#notice')
 const voices = new Map()
 const drafts = new Map()
-let members = [], selected = 'Ari', muted = false, recognition, sequence = 0, applied = 0
+let members = [], selected = 'Ari', muted = false, socket, speakers = [], sequence = 0, applied = 0
 
 function element(tag, className, text = '') {
   const el = document.createElement(tag)
@@ -82,11 +80,9 @@ function tree() {
   }
 }
 
-function switchTo(m) {
+function switchTo(m, local = true) {
   drafts.set(selected, input.value)
-  recognition?.abort()
-  recognition = null
-  synth?.cancel()
+  if (local && selected !== m.name) transmit({select:m.name})
   selected = m.name
   input.value = drafts.get(selected) || ''
   notice.textContent = ''
@@ -94,44 +90,57 @@ function switchTo(m) {
   $('.selected').scrollIntoView({block:'nearest', inline:'nearest'})
 }
 
-function available() {
-  const all = synth?.getVoices() || []
-  const english = all.filter(v => v.lang.startsWith('en'))
-  return english.length ? english : all
+function transmit(data) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data))
 }
-function voiceFor(m) {
-  const choices = available()
-  return choices.find(v => v.voiceURI === voices.get(m.name)) || choices[index(m) % choices.length]
-}
+
 function voiceMenu() {
-  if (!members.length) return
   const menu = $('#voice')
-  menu.replaceChildren(...available().map(v => new Option(v.name, v.voiceURI)))
-  if (!menu.length) menu.add(new Option(synth ? 'Default voice' : 'Text only', ''))
-  menu.value = voiceFor(agent(selected))?.voiceURI || ''
+  menu.replaceChildren(...speakers.map(v => new Option(v, v)))
+  if (!speakers.length) menu.add(new Option('Endpoint voice', ''))
+  menu.value = voices.get(selected) || speakers[index(agent(selected)) % speakers.length] || ''
+  menu.disabled = !speakers.length
 }
-synth?.addEventListener('voiceschanged', voiceMenu)
-$('#voice').onchange = e => voices.set(selected, e.target.value)
+$('#voice').onchange = e => {
+  voices.set(selected, e.target.value)
+  transmit({speaker:e.target.value})
+}
 $('#mute').onclick = e => {
   muted = !muted
-  synth?.cancel()
-  e.target.textContent = muted ? 'Unmute' : 'Mute'
-}
-function speak(m, text) {
-  if (muted || !synth || recognition) return
-  synth.cancel()
-  const utterance = new SpeechSynthesisUtterance(text)
-  utterance.voice = voiceFor(m) || null
-  utterance.pitch = 1 + ((index(m) % 5) - 2) * 0.1
-  synth.speak(utterance)
+  transmit({muted})
+  e.target.textContent = muted ? 'Unmute speaker' : 'Mute speaker'
 }
 
 function controls() {
-  talk.disabled = !Recognition || !members.length
-  talk.classList.toggle('live', !!recognition)
-  talk.textContent = !Recognition ? 'Voice input unavailable · type below' :
-    recognition ? '■  Finish speaking' : 'Talk to ' + selected
+  talk.disabled = !members.length
+  talk.classList.toggle('live', !!socket)
+  talk.textContent = socket ? 'Pause voice' : 'Start voice · desktop mic'
 }
+
+talk.onclick = () => {
+  if (socket) return socket.close()
+  const ws = socket = new WebSocket('ws://' + location.host + '/voice')
+  controls()
+  notice.textContent = 'Connecting to HF-voice…'
+  ws.onopen = () => {
+    transmit({token:$('meta[name=team]').content, name:selected, choices:Object.fromEntries(voices)})
+    transmit({muted})
+  }
+  let error
+  ws.onmessage = async e => {
+    const data = JSON.parse(e.data)
+    if (data.error) { error = data.error; return }
+    if (!agent(data.name)) await sync()
+    if (data.name !== selected && agent(data.name)) switchTo(agent(data.name), false)
+    notice.textContent = data.status + ' · ' + data.name
+  }
+  ws.onclose = e => {
+    socket = null
+    controls()
+    notice.textContent = error || (e.wasClean ? 'Voice paused' : 'Voice disconnected. Start voice to reconnect.')
+  }
+}
+window.addEventListener('pagehide', () => socket?.close())
 
 function render() {
   const m = agent(selected)
@@ -174,14 +183,10 @@ async function sync(data) {
     applied = id
     $('#connection').textContent = '● Connected'
     if (JSON.stringify(members) === JSON.stringify(state.members)) return
-    const previous = agent(selected)
+    speakers = state.speakers
     if (!members.length) $('#model').replaceChildren(...state.models.map(n => new Option(n, n)))
     const changedTree = members.length !== state.members.length || members.some((m,i) => m.parent !== state.members[i]?.parent)
     members = state.members
-    const current = agent(selected)
-    const last = current.history.at(-1)
-    if (previous && last?.sender === selected && current.history.length > previous.history.length)
-      speak(current, last.text)
     render()
     if (changedTree) $('.selected').scrollIntoView({block:'nearest', inline:'nearest'})
   } catch (error) {
@@ -196,8 +201,7 @@ $('#model').onchange = e => sync({name:selected, model:e.target.value})
 function send(text) {
   text = text.trim()
   if (!text) return
-  synth?.cancel()
-  notice.textContent = ''
+  if (!socket) notice.textContent = ''
   input.value = ''
   const command = text.replace(/[.!?]+$/, '').replace(/six point three/ig, '6.3')
     .replace(/five point five/ig, '5.5')
@@ -217,34 +221,12 @@ function send(text) {
     else notice.textContent = 'Unknown agent: ' + name
     return
   }
-  sync({name:selected, text})
+  if (socket) {
+    if (socket.readyState === WebSocket.OPEN) transmit({name:selected, text})
+    else input.value = text
+  } else sync({name:selected, text})
 }
 $('form').onsubmit = e => { e.preventDefault(); send(input.value) }
-talk.onclick = () => {
-  if (recognition) return recognition.stop()
-  synth?.cancel()
-  const mic = recognition = new Recognition()
-  mic.lang = 'en-US'
-  notice.textContent = 'Listening…'
-  controls()
-  mic.onresult = e => {
-    if (mic === recognition) send(e.results[0][0].transcript)
-  }
-  mic.onerror = e => {
-    if (mic === recognition) notice.textContent = 'Microphone: ' + e.error + '. Try typing below.'
-  }
-  mic.onend = () => {
-    if (mic !== recognition) return
-    recognition = null
-    if (notice.textContent === 'Listening…') notice.textContent = ''
-    controls()
-  }
-  try { mic.start() } catch (error) {
-    recognition = null
-    controls()
-    notice.textContent = error.message
-  }
-}
 window.addEventListener('resize', () => {
   $('.selected')?.scrollIntoView({block:'nearest', inline:'nearest'})
   $('#chat').scrollTop = $('#chat').scrollHeight

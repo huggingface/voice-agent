@@ -1,45 +1,57 @@
 # Voice Team
 
-Run `uv run python -m voice_agent.team` from the checkout. Open
-[the team map](http://127.0.0.1:8787) in a desktop browser with Web Speech
-support. Use `--port 8788` if the default port is busy. The server listens on
-loopback. Stop it with Ctrl+C.
+Voice Team uses voice-agent’s realtime HF-voice client, microphone, echo
+canceller and speaker. The browser displays the reporting tree and transcript.
 
-Ari starts on Astra 6.3. Check that `codex --version` works and that you're
-signed in. Opus requires a Claude Code login. The dropdown also offers each
-provider's default if your account doesn't have the named model. Each turn
-uses the selected provider's credentials and can incur usage charges.
+1. Sign in with `uvx hf auth login` or set `HF_TOKEN`.
+2. Run `uv run python -m voice_agent.team` from the checkout. Open
+   [the team map](http://127.0.0.1:8787) in a desktop browser.
+3. Click **Start voice · desktop mic** once. Grant microphone access to the
+   terminal on macOS. Wait for **Listening**. Speak naturally, pause for the
+   answer and keep talking. You can interrupt. **Mute speaker** only silences
+   playback. **Pause voice** or closing the tab stops microphone capture.
+
+While voice is active, microphone audio streams to the voice endpoint. Typed
+messages join the conversation. With voice paused, text goes directly to the
+coding agent. Use `--port 8788` if the default port is busy. Stop the server
+with Ctrl+C.
 
 ## Try it
 
-Press **Talk to Ari**, allow the microphone, then speak one instruction at a
-time. A pause ends the utterance. The text field accepts the same commands.
-
-1. “Create two developers Jo and Sam on Astra 6.3, a reviewer Kai on Opus 5.5
-   and a tester Mina under Kai on Astra 6.3.”
-2. “Build a habit tracker. Delegate the page to Jo and the streak logic to
-   Sam.” Wait for both cards to finish. Click a card to read its own results.
-3. “Talk to Kai.” Then “Review the changes and delegate a smoke test to Mina.”
-4. “Talk to Mina.” Then “Which edge cases did you check?”
-5. “Set Mina to Opus 5.5.” You can also say “Astra 6.3” to change the selected
-   agent, or use the model menu. A change starts a new provider session with
-   up to 14 recent messages of context. The visible transcript stays intact.
-6. “Talk to Ari.” Then “Move Mina directly under you.”
+1. “Create two developers Jo and Sam on Astra 6.3, a skeptical reviewer Kai on
+   Opus 5.5 and a playful tester Mina under Kai on Astra 6.3.”
+2. “Who does Mina report to?” No need to press the button again.
+3. “Build a habit tracker. Delegate the page to Jo and the streak logic to Sam.”
+   You can keep talking while they work.
+4. “Talk to Kai.” After the handoff, ask “Review the changes and delegate a
+   smoke test to Mina.”
+5. Click Mina’s card or say “Talk to Mina.” Ask “Which edge cases did you check?”
+6. “Set Mina to Opus 5.5.” The model menu also works. Changing the coding model
+   starts a new provider session with up to 14 recent messages of context.
+7. “Talk to Ari.” Then “Move Mina directly under you.”
 
 ## Scope and limits
 
-- This is a separate browser demo. Speech recognition can send audio to your
-  browser vendor. Use text if recognition is unavailable. English voices are
-  assigned in browser order and can be changed per card. Voices repeat if
-  there are too few. Only new replies from the selected agent are spoken.
-- Ari can add or reorganize up to 12 agents including Ari. A card represents a
-  configured agent. Its first message or assignment starts its native session.
-  Each agent handles one turn at a time, can delegate to direct children, and
-  receives their reports in its transcript. Ask for a summary after they finish.
-  The model generates the plan, so check the resulting cards and assignments.
+- HF-voice handles the conversation. The model shown on a card is for coding.
+  Check that `codex --version` works and that you're signed in for Astra.
+  Opus requires a Claude Code login. Coding jobs use those credentials and
+  may incur usage charges. The dropdown also offers provider defaults.
+- One tab can use voice at a time. Switching members opens a new realtime
+  connection with that member’s personality and last 20 transcript entries.
+  Wait for **Listening** after a switch. Latency depends on endpoint load.
+  Speakers are assigned in order and can be changed per card. They repeat
+  after nine members. Voice choices last until reload.
+- Override the hosted endpoint with `--url` or `HF_VOICE_URL`. A custom
+  endpoint uses its default speaker unless you pass supported IDs, for
+  example `--speakers aiden vivian ryan`. The saved HF token is only sent
+  to the hosted service. Custom endpoints must allow anonymous access or
+  supply their own authorized WebSocket URL.
+- Ari can add or reorganize up to 12 agents including Ari. Each member can
+  run one coding task at a time and delegate to direct children. Reports
+  return to their parent. Check cards and transcripts to confirm the plan.
 - Agents can edit files and run commands under the existing adapters’ automatic
   review modes. Use trusted tasks. Interactive approval prompts are unsupported.
   Each launch creates a fresh shared folder under
   `~/.local/share/voice-agent/teams/` and prints its path. Assign separate files
   to parallel workers to avoid conflicts. Files remain after shutdown. Team
-  state lasts until the server stops. Voice menu choices last until reload.
+  state lasts until the server stops.
