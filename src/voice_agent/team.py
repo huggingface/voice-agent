@@ -14,6 +14,7 @@ from uuid import uuid4
 from aiohttp import web
 
 from .jobs.backends import BACKENDS
+from .jobs.trace import plain
 from .auth import HOSTED_HF_VOICE
 from .team_voice import VoiceLink, SPEAKERS
 
@@ -39,6 +40,31 @@ class Member:
     personality: str = ""
     assignment: str = ""
     update: str = ""
+    terminal: list[dict] = field(default_factory=list)
+
+    def trace(self, message, *, stream, entry_id=None, title="", append=False, **_):
+        """Keep a bounded local view. Completed entries replace streaming deltas."""
+        if stream not in {"task", "tool", "output", "error", "result"}:
+            return
+        row = next(
+            (
+                r
+                for r in reversed(self.terminal)
+                if entry_id and r["id"] == entry_id and r["stream"] == stream
+            ),
+            None,
+        )
+        if row is None:
+            row = dict(id=entry_id, stream=stream, text="", title="")
+            self.terminal.append(row)
+        if title:
+            row["title"] = plain(title)[:200]
+        row["text"] = plain((row["text"] if append else "") + message)
+        while (
+            len(self.terminal) > 100
+            or sum(len(r["text"]) for r in self.terminal) > 64000
+        ):
+            self.terminal.pop(0)
 
     def record(self, sender, text):
         self.history.append({"sender": sender, "text": text})
@@ -58,7 +84,9 @@ async def run_turn(member, workspace, prompt, progress):
     runner = BACKENDS[provider]()
 
     async def emit(kind, message="", **details):
-        # Tool traces can contain private command lines and file contents.
+        if kind == "job_trace":
+            member.trace(message, **details)
+        # Keep tool inputs and output out of the voice conversation.
         if kind == "job_trace" and details.get("stream") == "tool":
             await progress("Using tools in the workspace")
         if kind == "job_waiting":
@@ -169,6 +197,7 @@ class Team:
         if member.busy or not isinstance(text, str) or not text.strip():
             raise ValueError(f"{member.name} is busy or the message is empty")
         member.busy = True
+        member.trace(text, stream="task", title=f"{sender} → {member.name}")
         member.assignment = text if sender in self.members else ""
         member.update = ""
         if member.assignment:
@@ -244,6 +273,7 @@ Current request from {sender}: {json.dumps(text)}"""
             report = member.history[-1]
             prefix = "Error: " if report["sender"] == "Error" else ""
             text = prefix + report["text"]
+            member.trace(report["text"], stream="error" if prefix else "result")
             if member.assignment:
                 await self.publish(member, text)
             if self.voice:
@@ -268,7 +298,10 @@ def create_app(team, port, url=HOSTED_HF_VOICE, speakers=None):
             or request.headers.get("Origin", f"http://{host}") != f"http://{host}"
         ):
             raise web.HTTPForbidden()
-        if request.path == "/team" and request.headers.get("X-Team") != token:
+        if (
+            request.path in ("/team", "/terminal")
+            and request.headers.get("X-Team") != token
+        ):
             raise web.HTTPForbidden()
         response = await handler(request)
         response.headers["Cache-Control"] = "no-store"
@@ -328,6 +361,12 @@ def create_app(team, port, url=HOSTED_HF_VOICE, speakers=None):
             )
         )
 
+    async def terminal(request):
+        member = team.members.get(request.query.get("name"))
+        if member is None:
+            raise web.HTTPNotFound()
+        return web.json_response(member.terminal)
+
     app = web.Application(middlewares=[local_only], client_max_size=16384)
     app.router.add_get("/", index)
     app.router.add_get("/voice", voice)
@@ -342,6 +381,7 @@ def create_app(team, port, url=HOSTED_HF_VOICE, speakers=None):
             return web.FileResponse(path)
 
         app.router.add_get("/" + asset, serve)
+    app.router.add_get("/terminal", terminal)
     app.router.add_get("/team", state)
     app.router.add_post("/team", state)
 

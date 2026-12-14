@@ -138,3 +138,42 @@ def test_local_api(tmp_path):
             assert team.members["Ari"].model == "Opus 5.5"
 
     asyncio.run(scenario())
+
+
+def test_terminal_is_local_bounded_and_separate_from_history(tmp_path):
+    async def scenario():
+        team = Team(tmp_path)
+        team.configure([member("Rev")])
+        rev = team.members["Rev"]
+        for i in range(110):
+            rev.trace(str(i), stream="task")
+        rev.trace("echo hi", stream="tool", entry_id="t")
+        rev.trace("hel", stream="output", entry_id="o", append=True)
+        rev.trace("lo", stream="output", entry_id="o", append=True)
+        assert rev.terminal[-1]["text"] == "hello"
+        rev.trace("\x1b[31mhello!\x1b[0m", stream="output", entry_id="o")
+        rev.trace("private", stream="reasoning")
+        assert len(rev.terminal) == 100
+        assert rev.terminal[-1]["text"] == "hello!"
+        assert not rev.history
+        async with TestClient(TestServer(create_app(team, 8787))) as client:
+            headers = {"Host": "127.0.0.1:8787"}
+            endpoint = "/terminal?name=Rev"
+            assert (await client.get(endpoint, headers=headers)).status == 403
+            html = await (await client.get("/", headers=headers)).text()
+            headers["X-Team"] = re.search('name="team" content="([^"]+)"', html)[1]
+            assert (
+                await (await client.get(endpoint, headers=headers)).json()
+                == rev.terminal
+            )
+            assert (
+                await (await client.get("/terminal?name=Ari", headers=headers)).json()
+                == []
+            )
+            assert (await client.post(endpoint, headers=headers)).status == 405
+            assert (
+                "echo hi"
+                not in await (await client.get("/team", headers=headers)).text()
+            )
+
+    asyncio.run(scenario())

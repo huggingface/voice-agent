@@ -24,13 +24,32 @@ with Ctrl+C.
 3. “Build a habit tracker. Delegate the page to Jo and the streak logic to Sam.”
    You can keep talking while they work.
 4. “Ask the reviewer to review the changes and delegate a smoke test to Mina.”
-   You stay with Ari. Check the assignment in Kai’s transcript, or ask Ari
+   You stay with Ari. Click Kai’s card to inspect the terminal, or ask Ari
    “What is Kai working on?” Ari receives both Kai’s and Mina’s reports.
-5. Click Mina’s card or say “Talk to Mina.” Ask “Which edge cases did you check?”
+5. Click Mina’s card, then **Talk to Mina**, or say “Talk to Mina.” Ask “Which edge cases did you check?”
    To go back, say “Hey, put me Ari” or “Put me through to the orchestrator.”
 6. “Set Mina to Opus 5.5.” The model menu also works. Changing the coding model
    starts a new provider session with up to 14 recent messages of context.
 7. “Talk to Ari.” Then “Move Mina directly under you.”
+
+## Inspect work and recover voice
+
+Click a card to open that member’s read-only terminal. The yellow card stays
+with the current conversation. The purple outline follows the terminal.
+Inspecting a different member or closing the panel leaves the mic, draft and
+voice history alone. **Talk to** in the terminal explicitly changes speakers.
+
+The terminal shows recent assignments, tool calls, output and results from
+the coding adapter. It keeps at most 100 entries and 64,000 text characters
+per agent in memory. Commands or output may contain sensitive information.
+They stay out of the voice stream. Only share the panel after checking it.
+
+If a speaker stops responding, click **Reconnect voice**. It replaces the
+voice connection for the current speaker using recent history and keeps the
+team and running jobs. If the desktop mic has stopped, press **Start voice**
+again. If the page shows **Server offline**, check the terminal running the
+demo. A stopped process needs restarting. The page will reload when it
+detects the new server. This starts a new team with the mic off.
 
 ## Scope and limits
 

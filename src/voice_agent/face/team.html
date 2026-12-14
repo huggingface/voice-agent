@@ -10,7 +10,15 @@
 </header>
 <main>
   <section><div id="map"><div id="tree"></div></div>
-    <footer>Pick a card or say “Talk to Mina” to switch.</footer>
+    <div id="terminal" hidden>
+      <div class="bar row">
+        <b id="terminalName"></b><small id="activity"></small><small class="readonly">Read only</small>
+        <button id="handoff" class="end"></button>
+        <button id="dismiss" aria-label="Close terminal">×</button>
+      </div>
+      <div id="output" tabindex="0" aria-label="Terminal output"></div>
+    </div>
+    <footer>Click a card to inspect its terminal.</footer>
   </section>
   <aside>
     <div class="head row"><div id="portrait"></div><div><h2></h2><small id="role"></small></div>
@@ -18,7 +26,8 @@
     <div id="chat" role="log"></div>
     <div class="row controls"><select id="voice" aria-label="Speaking voice"></select>
       <button id="mute" class="end">Mute speaker</button></div>
-    <small id="notice" role="status"></small>
+    <div class="row"><small id="notice" role="status"></small>
+      <button class="end" id="retry" hidden>Reconnect voice</button></div>
     <button class="talk" disabled>Talk</button>
     <form class="input"><input aria-label="Message" required autocomplete="off">
       <button aria-label="Send">↑</button></form>

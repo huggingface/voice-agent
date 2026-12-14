@@ -4,6 +4,8 @@ const input = $('input')
 const notice = $('#notice')
 const voices = new Map()
 const drafts = new Map()
+const token = $('meta[name=team]').content
+let inspected = null, lastOutput = null, online = false, pendingTerminal = null
 let members = [], selected = 'Ari', muted = false, socket, speakers = [], sequence = 0, applied = 0
 
 function element(tag, className, text = '') {
@@ -67,7 +69,12 @@ function tree() {
     }
     const active = selected === m.name
     const card = element('button', active ? 'card selected' : 'card')
-    card.setAttribute('aria-pressed', active)
+    card.setAttribute('aria-pressed', inspected === m.name)
+    card.title = 'View ' + m.name + '’s terminal'
+    if (inspected === m.name) {
+      card.classList.add('inspecting')
+      if (!active) card.append(element('span', 'tag inspect', 'Viewing terminal'))
+    }
     card.style.left = x - 105 + 'px'
     card.style.top = y + 'px'
     card.append(portrait(m), element('b', '', m.name), element('small', '', m.role),
@@ -75,8 +82,65 @@ function tree() {
     if (active) card.append(element('span', 'tag', 'Talking to ' + m.name))
     if (m.busy || m.history.at(-1)?.sender === 'Error')
       card.append(element('span', 'state', m.busy ? 'Working' : 'Error'))
-    card.onclick = () => switchTo(m)
+    card.onclick = () => inspect(m.name)
     root.append(card)
+  }
+}
+
+function terminalHeader() {
+  if (!inspected) return
+  const m = agent(inspected)
+  $('#terminalName').textContent = '›_  ' + inspected + '’s terminal'
+  $('#activity').textContent = m.busy ? '● Working' : 'Idle'
+  $('#handoff').textContent = 'Talk to ' + inspected
+  $('#handoff').hidden = selected === inspected
+}
+
+function inspect(name) {
+  inspected = name
+  lastOutput = null
+  $('#terminal').hidden = !name
+  $('section').classList.toggle('open', !!name)
+  $('#output').textContent = ''
+  tree()
+  terminalHeader()
+  if (name) {
+    $('.inspecting').scrollIntoView({block:'nearest', inline:'nearest'})
+    refreshTerminal()
+  }
+}
+$('#dismiss').onclick = () => inspect(null)
+$('#handoff').onclick = () => switchTo(agent(inspected))
+
+async function refreshTerminal() {
+  const name = inspected
+  if (!name || pendingTerminal === name) return
+  pendingTerminal = name
+  const output = $('#output')
+  try {
+    const response = await fetch('/terminal?name=' + encodeURIComponent(name), {
+      headers:{'X-Team':token}, signal:AbortSignal.timeout(5000)
+    })
+    if (!response.ok) throw Error()
+    const rows = await response.json()
+    if (name !== inspected || JSON.stringify(rows) === lastOutput) return
+    const follow = !lastOutput || output.scrollHeight - output.scrollTop - output.clientHeight < 24
+    lastOutput = JSON.stringify(rows)
+    const lines = rows.map(row => {
+      const prefix = row.stream === 'task' ? row.title + '  ' :
+        row.stream === 'tool' ? '$ ' + (row.title && row.title !== row.text ? row.title + ' ' : '') : ''
+      return element('div', row.stream, prefix + row.text)
+    })
+    output.replaceChildren(...lines)
+    if (!rows.length) output.textContent = 'No coding activity yet.'
+    if (follow) output.scrollTop = output.scrollHeight
+  } catch {
+    if (name === inspected) {
+      lastOutput = null
+      output.textContent = 'Terminal unavailable. Retrying…'
+    }
+  } finally {
+    if (pendingTerminal === name) pendingTerminal = null
   }
 }
 
@@ -112,9 +176,16 @@ $('#mute').onclick = e => {
 }
 
 function controls() {
-  talk.disabled = !members.length
+  talk.disabled = !socket && !online
+  $('#retry').hidden = !socket
+  $('#retry').disabled = socket?.readyState !== WebSocket.OPEN
   talk.classList.toggle('live', !!socket)
   talk.textContent = socket ? 'Pause voice' : 'Start voice · desktop mic'
+}
+
+$('#retry').onclick = () => {
+  notice.textContent = 'Reconnecting · ' + selected
+  transmit({select:selected})
 }
 
 talk.onclick = () => {
@@ -123,7 +194,8 @@ talk.onclick = () => {
   controls()
   notice.textContent = 'Connecting to HF-voice…'
   ws.onopen = () => {
-    transmit({token:$('meta[name=team]').content, name:selected, choices:Object.fromEntries(voices)})
+    controls()
+    transmit({token, name:selected, choices:Object.fromEntries(voices)})
     transmit({muted})
   }
   let error
@@ -146,14 +218,14 @@ function render() {
   const m = agent(selected)
   $('.count').textContent = members.length + (members.length === 1 ? ' agent' : ' agents')
   tree()
+  terminalHeader()
   $('#portrait').replaceChildren(portrait(m))
   $('h2').textContent = selected
   $('#role').textContent = m.role
   $('#model').value = m.model
   $('#model').disabled = m.busy
   input.placeholder = 'Message ' + selected + '…'
-  $('footer').textContent = members.length === 1 ? 'Tell Ari who should join your team.' :
-    'Pick a card or say “Talk to ' + members.at(-1).name + '” to switch.'
+  $('footer').textContent = 'Click any card to inspect its terminal. Your conversation stays open.'
   const chat = $('#chat')
   chat.replaceChildren()
   if (!m.history.length) chat.append(element('div', 'msg', members.length === 1 ?
@@ -174,14 +246,25 @@ async function sync(data) {
   try {
     const response = await fetch('/team', {
       method: data ? 'POST' : 'GET',
-      headers: {'X-Team': $('meta[name=team]').content, 'Content-Type':'application/json'},
+      headers: {'X-Team':token, 'Content-Type':'application/json'},
+      signal: AbortSignal.timeout(5000),
       body: JSON.stringify(data)
     })
+    if (response.status === 403 && !data) {
+      // A restarted server issues a fresh page token. Never replay a request.
+      location.reload()
+      return
+    }
     if (!response.ok) throw Error(await response.text())
     const state = await response.json()
     if (id < applied) return
     applied = id
-    $('#connection').textContent = '● Connected'
+    if (!online) {
+      online = true
+      $('#connection').textContent = '● Server connected'
+      notice.textContent = ''
+      controls()
+    }
     if (JSON.stringify(members) === JSON.stringify(state.members)) return
     speakers = state.speakers
     if (!members.length) $('#model').replaceChildren(...state.models.map(n => new Option(n, n)))
@@ -190,8 +273,12 @@ async function sync(data) {
     render()
     if (changedTree) $('.selected').scrollIntoView({block:'nearest', inline:'nearest'})
   } catch (error) {
-    if (!data) $('#connection').textContent = 'Disconnected'
-    notice.textContent = error.message
+    if (!data) {
+      online = false
+      $('#connection').textContent = 'Server offline'
+      controls()
+      notice.textContent = 'Check the local demo server. Restart it if stopped. This page will retry.'
+    } else notice.textContent = error.message
     if (data?.text && selected === data.name && !input.value) input.value = data.text
     if (members.length) $('#model').value = agent(selected).model
   }
@@ -233,6 +320,7 @@ window.addEventListener('resize', () => {
 })
 async function poll() {
   await sync()
+  if (online) refreshTerminal()
   setTimeout(poll, 650)
 }
 poll()

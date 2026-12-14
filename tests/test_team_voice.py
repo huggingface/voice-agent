@@ -113,6 +113,11 @@ def test_voice_socket_lifecycle(tmp_path, monkeypatch):
                 _, resumed, _ = await connections.get()
                 assert "second" in resumed["instructions"]
                 assert not released.is_set()
+                # An open but unresponsive backend can be replaced explicitly.
+                await control.send_json({"select": "Ari"})
+                _, recovered, _ = await connections.get()
+                assert "second" in recovered["instructions"]
+                assert not released.is_set()
                 old = team.voice.session
                 await old.tools.call(
                     "configure_team",
