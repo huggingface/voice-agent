@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import math
 import re
+import time
 from contextlib import suppress
+from email.utils import parsedate_to_datetime
 
 from aiohttp import ClientError, WSMsgType
 
@@ -65,6 +68,52 @@ Your own recent conversation and work (context only, never repeat old requests):
 {json.dumps(member.history[-20:])}"""
 
 
+RETRY_DELAYS = (2, 8, 30)
+
+
+class VoicePaused(Exception):
+    """A connection failure that needs an explicit restart."""
+
+
+def retry_hint(data):
+    """Accept structured retry delays, or an explicit Retry-After in an error message."""
+    if not isinstance(data, dict):
+        data = {"message": data}
+    for key in ("Retry-After", "retry-after", "retry_after", "retry_after_seconds"):
+        if data.get(key) is not None:
+            return data[key]
+    match = re.search(
+        r"retry[ _-]after[:= ]+([0-9]+(?:\.[0-9]+)?)",
+        str(data.get("message", "")),
+        re.I,
+    )
+    return match[1] if match else None
+
+
+def cooldown_seconds(value):
+    """Retry-After is a delay in seconds or an HTTP date. Round up, never down."""
+    if value is not None:
+        with suppress(TypeError, ValueError, OverflowError):
+            seconds = math.ceil(float(value))
+            if seconds >= 0:
+                return max(1, seconds)
+        with suppress(TypeError, ValueError, OverflowError):
+            return max(
+                1,
+                math.ceil(parsedate_to_datetime(str(value)).timestamp() - time.time()),
+            )
+    return 60
+
+
+class RetryAfter(VoicePaused):
+    def __init__(self, hint=None, limited=True):
+        self.delay = cooldown_seconds(hint)
+        reason = "Voice rate limited" if limited else "Voice service unavailable"
+        super().__init__(
+            f"{reason}. Automatic retries stopped. Try again in {self.delay}s."
+        )
+
+
 class TeamSession(RealtimeSession):
     """Set the speaker on the initial update, before any microphone frames."""
 
@@ -72,6 +121,22 @@ class TeamSession(RealtimeSession):
         super().__init__(*args, **kwargs)
         self.speaker = speaker
         self.greeting = False
+        self.connected_at = None
+
+    async def check_connection_status(self, response):
+        await super().check_connection_status(response)
+        if response.status < 400:
+            return
+        hint = (response.headers or {}).get("Retry-After")
+        # A failed WebSocket handshake only provides status and headers.
+        if hint is None and hasattr(response, "json"):
+            with suppress(ValueError, ClientError):
+                body = await response.json(content_type=None)
+                hint = retry_hint(body)
+                if hint is None and isinstance(body, dict):
+                    hint = retry_hint(body.get("error"))
+        if response.status == 429 or hint is not None:
+            raise RetryAfter(hint, limited=response.status == 429)
 
     async def send(self, event):
         if (
@@ -83,6 +148,24 @@ class TeamSession(RealtimeSession):
         await super().send(event)
 
     async def handle(self, event):
+        if event.get("type") in ("retry-after", "retry_after"):
+            raise RetryAfter(retry_hint(event))
+        if event.get("type") in ("error", "response.done"):
+            details = event.get("response", {}).get("status_details") or {}
+            error = event.get("error") or details.get("error") or {}
+            if not isinstance(error, dict):
+                error = {"message": error}
+            hint = retry_hint(error)
+            if hint is None:
+                hint = retry_hint(event)
+            reason = " ".join(
+                str(error.get(k, "")) for k in ("type", "code", "status", "message")
+            )
+            limited = bool(
+                re.search(r"rate[ _-]?limit|too many requests|\b429\b", reason, re.I)
+            )
+            if limited or hint is not None:
+                raise RetryAfter(hint, limited=limited)
         if event.get("type") == "session.updated" and self.greeting:
             self.greeting = False
             await self.notify(
@@ -298,6 +381,8 @@ class VoiceLink:
             elif kind == "assistant_heard" and value["response_id"] in replies:
                 replies[value["response_id"]]["text"] = value["text"]
             elif kind in ("listening", "idle"):
+                if kind == "listening":
+                    session.connected_at = time.monotonic()
                 self.state("Listening")
             elif kind == "speaking":
                 self.state("Responding")
@@ -322,6 +407,7 @@ class VoiceLink:
         """Reconnect on transport loss. A switch discards all audio from the old session."""
         token = hf_token() if requires_hf_token(self.url) else None
         require_hf_token(self.url, token)
+        failures = 0
         while True:
             self.changed.clear()
             session = self.connect(token)
@@ -331,7 +417,7 @@ class VoiceLink:
                 await asyncio.wait(
                     [connection, switch], return_when=asyncio.FIRST_COMPLETED
                 )
-                if not self.changed.is_set():
+                if connection.done():
                     await connection
             except AuthenticationError:
                 raise
@@ -343,13 +429,24 @@ class VoiceLink:
                 for task in (connection, switch):
                     task.cancel()
                 await asyncio.gather(connection, switch, return_exceptions=True)
-            if not self.changed.is_set():
-                self.state(
-                    f"{self.error} · Reconnecting" if self.error else "Reconnecting"
+            if (
+                session.connected_at is not None
+                and time.monotonic() - session.connected_at >= 60
+            ):
+                failures = 0
+            if self.changed.is_set():
+                continue
+            if failures >= len(RETRY_DELAYS):
+                raise VoicePaused(
+                    "Voice paused after repeated connection failures. Check your connection and start voice again."
                 )
-                self.error = None
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(self.changed.wait(), 2)
+            delay = RETRY_DELAYS[failures]
+            failures += 1
+            reason = f"{self.error} · " if self.error else ""
+            self.state(f"{reason}Reconnecting in {delay}s")
+            self.error = None
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.changed.wait(), delay)
 
     async def receive(self, ws):
         async for msg in ws:
@@ -360,7 +457,19 @@ class VoiceLink:
                 self.select(data["select"])
             elif "speaker" in data and data["speaker"] in self.speakers:
                 self.choices[self.selected] = data["speaker"]
-                self.select(self.selected)
+                session = self.session
+                if session:
+                    session.speaker = data["speaker"]
+                    if session.ws:
+                        await session.send(
+                            {
+                                "type": "session.update",
+                                "session": {
+                                    "type": "realtime",
+                                    "audio": {"output": {"voice": session.speaker}},
+                                },
+                            }
+                        )
             elif "muted" in data:
                 self.muted = data["muted"]
                 self.audio.clear()
@@ -389,7 +498,10 @@ class VoiceLink:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 await task
-        except AuthenticationError as exc:
+        except RetryAfter as exc:
+            self.team.voice_retry_at = time.monotonic() + exc.delay
+            await ws.send_json({"error": str(exc)})
+        except (AuthenticationError, VoicePaused) as exc:
             await ws.send_json({"error": str(exc)})
         except Exception as exc:
             await ws.send_json(

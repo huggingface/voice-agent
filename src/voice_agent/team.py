@@ -114,6 +114,7 @@ class Team:
         self.members = {ROOT: Member(ROOT, "Orchestrator", None, "Astra 6.3")}
         self.tasks = set()
         self.voice = None
+        self.voice_retry_at = 0
 
     def configure(self, changes):
         """Validate the entire proposed graph before changing any live sessions."""
@@ -315,6 +316,12 @@ def create_app(team, port, url=HOSTED_HF_VOICE, speakers=None):
             first = await ws.receive_json(timeout=5)
             if first.get("token") != token or first.get("name") not in team.members:
                 await ws.close(code=1008)
+                return ws
+            remaining = team.voice_retry_at - time.monotonic()
+            if remaining > 0:
+                await ws.send_json(
+                    {"error": f"Voice cooldown. Try again in {int(remaining) + 1}s."}
+                )
                 return ws
             if team.voice:
                 await ws.send_json({"error": "Voice is active in another tab."})

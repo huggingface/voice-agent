@@ -51,6 +51,15 @@ again. If the page shows **Server offline**, check the terminal running the
 demo. A stopped process needs restarting. The page will reload when it
 detects the new server. This starts a new team with the mic off.
 
+On a rate limit the demo stops the microphone and automatic retries.
+Wait for the displayed cooldown before starting voice again. The demo uses
+the server’s Retry-After header (seconds or HTTP date) or a delay supplied
+in a JSON or realtime error. Without a usable rate-limit hint it waits 60
+seconds. A temporary service error with Retry-After also pauses voice.
+Other connection failures get up to three retries after 2, 8 and 30 seconds.
+A minute of continuous connection resets that budget. Changing the speaker
+voice uses the open session. Switching team members still requests a new one.
+
 ## Scope and limits
 
 - HF-voice handles the conversation. The model shown on a card is for coding.

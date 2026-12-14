@@ -53,6 +53,9 @@ class RealtimeSession:
         self._interrupted: deque[str] = deque(maxlen=128)
         self._playback_response_id = ""
 
+    async def check_connection_status(self, response) -> None:
+        check_auth_status(response.status, self.url)
+
     async def connect_url(self, http: aiohttp.ClientSession) -> tuple[str, dict]:
         """A ws(s)://…/v1/realtime URL is dialled directly. Any other URL is the hosted HF-voice
         load balancer: POST /session for a per-session compute URL, waiting in its queue if full."""
@@ -65,14 +68,14 @@ class RealtimeSession:
         lb_headers = {**headers, "X-Reachy-Mini-Authorization": headers.get("Authorization", ""),
                       "Content-Type": "application/json"}
         async with http.post(f"{base}/session", data="{}", headers=lb_headers) as r:
-            check_auth_status(r.status, self.url)
+            await self.check_connection_status(r)
             grant = await r.json()
             if r.status != 200:
                 raise ConnectionError(f"HF-voice session refused ({r.status}): {grant}")
         while grant.get("state") == "queued":  # poll until we reach the front
             await asyncio.sleep(2)
             async with http.get(f"{base}/queue/{grant['queue_id']}", headers=lb_headers) as r:
-                check_auth_status(r.status, self.url)
+                await self.check_connection_status(r)
                 grant = await r.json()
                 if r.status != 200:
                     raise ConnectionError(f"HF-voice queue refused ({r.status}): {grant}")
@@ -86,7 +89,7 @@ class RealtimeSession:
                     async with http.ws_connect(url, headers=headers, heartbeat=20) as ws:
                         await self._converse(ws)
                 except aiohttp.WSServerHandshakeError as e:
-                    check_auth_status(e.status, self.url)
+                    await self.check_connection_status(e)
                     raise
         finally:
             self.ws = None

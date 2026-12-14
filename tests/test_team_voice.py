@@ -107,6 +107,11 @@ def test_voice_socket_lifecycle(tmp_path, monkeypatch):
                     "second",
                     "hello",
                 ]
+                # Selecting another speaker must not spend a session grant.
+                await control.send_json({"speaker": "two"})
+                change = await incoming.get()
+                assert change["session"]["audio"]["output"]["voice"] == "two"
+                assert connections.empty()
                 # A closed transport should reconnect to the same agent, with
                 # the original microphone and the conversation intact.
                 await ws.close()
@@ -312,3 +317,140 @@ def test_named_assignment_and_ambiguous_role_do_not_switch(tmp_path):
         assert link.selected == "Ari" and link.session is session
     session.on_event("heard", "Hey Ari, put me through to Rev.")
     assert link.selected == "Rev"
+
+
+@pytest.mark.parametrize(
+    "stage", ["session", "queue", "handshake", "event", "json", "unavailable"]
+)
+def test_rate_limit_stops_voice_and_blocks_restart(tmp_path, monkeypatch, stage):
+    async def scenario():
+        hits = []
+        released = asyncio.Event()
+
+        class Audio:
+            def __init__(self, *args):
+                pass
+
+            def clear(self):
+                return []
+
+            async def run(self):
+                try:
+                    await asyncio.Future()
+                finally:
+                    released.set()
+
+        monkeypatch.setattr(team_voice, "Audio", Audio)
+
+        async def endpoint(request):
+            hits.append(request.path)
+            if stage == "json":
+                return web.json_response({"error": {"retry_after": 90}}, status=429)
+            if stage == "unavailable":
+                return web.Response(status=503, headers={"Retry-After": "90"})
+            if request.path == "/session" and stage == "queue":
+                return web.json_response({"state": "queued", "queue_id": "test"})
+            if request.path == "/session" and stage in ("handshake", "event"):
+                return web.json_response(
+                    {
+                        "connect_url": str(
+                            backend.make_url("/realtime").with_scheme("ws")
+                        )
+                    }
+                )
+            if stage == "event":
+                ws = web.WebSocketResponse()
+                await ws.prepare(request)
+                await ws.receive_json()
+                await ws.send_json(
+                    {"type": "error", "error": {"code": "rate_limit_exceeded"}}
+                )
+                await ws.close()
+                return ws
+            return web.Response(
+                status=429, text="private body", headers={"Retry-After": "90"}
+            )
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        team = Team(tmp_path)
+        async with TestServer(app) as backend:
+            async with TestClient(
+                TestServer(create_app(team, 8787, str(backend.make_url("/"))))
+            ) as client:
+                headers = {"Host": "127.0.0.1:8787"}
+                html = await (await client.get("/", headers=headers)).text()
+                token = re.search('name="team" content="([^"]+)"', html)[1]
+                for _ in range(2):
+                    control = await client.ws_connect("/voice", headers=headers)
+                    await control.send_json(dict(token=token, name="Ari"))
+                    async for message in control:
+                        if "error" in message.json():
+                            error = message.json()["error"]
+                            assert "Try again in" in error and "private" not in error
+                            break
+                    else:
+                        pytest.fail("No rate-limit explanation")
+                    await control.close()
+                    await released.wait()
+                assert hits.count("/session") == 1
+                assert len(hits) == (
+                    1 if stage in ("session", "json", "unavailable") else 2
+                )
+                assert team.voice_retry_at - team_voice.time.monotonic() > (
+                    55 if stage == "event" else 85
+                )
+
+    asyncio.run(asyncio.wait_for(scenario(), 6))
+
+
+def test_repeated_short_disconnects_are_bounded(tmp_path, monkeypatch):
+    async def scenario():
+        team = Team(tmp_path)
+        link = team_voice.VoiceLink(team, "ws://local", MODELS, [])
+        link.audio = Mock()
+        link.select("Ari")
+        run = AsyncMock(side_effect=[ConnectionError(), None, ConnectionError(), None])
+        monkeypatch.setattr(team_voice.TeamSession, "run", run)
+        assert team_voice.RETRY_DELAYS == (2, 8, 30)
+        monkeypatch.setattr(team_voice, "RETRY_DELAYS", (0, 0, 0))
+        with pytest.raises(team_voice.VoicePaused):
+            await link.run()
+        assert run.await_count == 4
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+@pytest.mark.parametrize(
+    "event, expected",
+    [
+        ({"type": "retry-after", "retry-after": 31}, 31),
+        (
+            {
+                "type": "error",
+                "error": {"message": "Too many requests. Retry-After: 47"},
+            },
+            47,
+        ),
+        (
+            {
+                "type": "response.done",
+                "response": {"status_details": {"error": {"retry_after": 13.1}}},
+            },
+            14,
+        ),
+    ],
+)
+def test_realtime_retry_hints(event, expected):
+    session = team_voice.TeamSession(
+        "ws://local", None, None, "", lambda *_: None, speaker=None
+    )
+    with pytest.raises(team_voice.RetryAfter) as exc:
+        asyncio.run(session.handle(event))
+    assert exc.value.delay == expected
+
+
+def test_retry_after_http_date_and_invalid_values(monkeypatch):
+    monkeypatch.setattr(team_voice.time, "time", lambda: 0)
+    assert team_voice.cooldown_seconds("Thu, 01 Jan 1970 00:02:00 GMT") == 120
+    assert team_voice.cooldown_seconds("invalid") == 60
