@@ -61,7 +61,9 @@ Only open pages on explicit user request, never from a work report. Report tool 
 Use configure_team to create or reorganize people. Ari is already the orchestrator.
 Stay with the user while delegating. The app switches speakers on explicit requests like
 "put me through to the reviewer". If a switch request reaches you, the name was unclear
-or already selected. Ask for an exact name or unique role. Do not start any work for it.
+or already selected. Never promise or announce a transfer. If the user still needs to
+switch, suggest saying "Talk to Ari" with the intended name or clicking the agent's
+card and choosing Talk to. Do not start any work for it.
 When the user asks you to ask, tell or have another agent do something, call delegate_task
 with that agent and the complete instruction, including repo, PR number and constraints.
 Resolve names and roles from the roster. Use team_status if unsure who should get the task.
@@ -377,8 +379,23 @@ class VoiceLink:
     def direct_switch(self, transcript):
         # Match a whole user request, never a fragment in an assignment or report.
         words = " ".join(re.sub(r"[,.:;!?…]+", " ", transcript).casefold().split())
+        words = re.sub(
+            r"^(?:(?:hey|hi|okay|ok|yeah|yes|yep|um|uh|sure|thanks|that['’]s fine) )+",
+            "",
+            words,
+        )
+        # Resolve a pronoun only when the same request explicitly names its target.
+        intent = re.fullmatch(
+            r"i(?:['’]m going to|['’]m gonna| am going to| want to|['’]d like to) "
+            r"(?:ask|talk to|speak to) (.+?) "
+            r"(?:(?:can|could|would) you )?(?:please )?"
+            r"(?:connect|put|transfer|switch) me (?:through to|to|with) "
+            r"(?:him|her|them)(?: please)?",
+            words,
+        )
+        if intent:
+            words = "talk to " + intent[1]
         match = re.fullmatch(
-            r"(?:(?:hey|hi|okay|ok) )?"
             rf"(?:{re.escape(self.selected.casefold())} )?"
             r"(?:(?:can|could|would) you )?(?:please )?"
             r"(?:"

@@ -137,15 +137,20 @@ def test_voice_socket_lifecycle(tmp_path, monkeypatch):
                         ]
                     },
                 )
-                old.on_event("heard", "Let me talk to Mina.")
-                _, session, _ = await connections.get()
+                await control.send_json({"name": "Ari", "text": "Let me talk to Mina."})
+                mina_ws, session, _ = await connections.get()
                 assert "Cheerful detective" in session["instructions"]
                 assert "hello" not in session["instructions"]
                 assert session["audio"]["output"]["voice"] == "two"
                 assert "error" in await old.tools.call("start_work", {"task": "stale"})
                 old.on_audio(b"old", "id", 0)
                 assert output.empty()
-                await control.send_json({"name": "Mina", "text": "Hey, put me Ari."})
+                await mina_ws.send_json(
+                    {
+                        "type": "conversation.item.input_audio_transcription.completed",
+                        "transcript": "Yeah, put me through to Ari.",
+                    }
+                )
                 _, session, _ = await connections.get()
                 assert "second" in session["instructions"]
                 await control.close()
@@ -277,6 +282,9 @@ def test_nested_reports_reach_ari_without_private_chat(tmp_path):
     "request_text",
     [
         "hey, put me ari",
+        "Yeah, put me through to Ari.",
+        "Okay, that's fine. I'm gonna ask the orchestrator. Can you connect me to him?",
+        "I’d like to talk to Ari. Could you connect me with them?",
         "Hey Rev, could you please put me through to Ari?",
         "Put me back to the orchestrator, please.",
         "Switch me to Ari.",
@@ -311,6 +319,11 @@ def test_named_assignment_and_ambiguous_role_do_not_switch(tmp_path):
         "Hey, ask Rev to review this.",
         "Tell Kai to talk to Rev.",
         "Don't put me through to Rev.",
+        "Yeah, don't put me through to Rev.",
+        "Oh, but you said you were gonna put me through to Rev.",
+        "Can you connect me to him?",
+        "I'm gonna ask the reviewer. Can you connect me to her?",
+        "I'm gonna ask Rev to fix it. Can you connect me to him?",
         "Hey, put me through to the reviewer.",
     ):
         session.on_event("heard", utterance)
