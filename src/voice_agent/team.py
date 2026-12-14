@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
@@ -36,6 +37,8 @@ class Member:
     session: str | None = None
     busy: bool = False
     personality: str = ""
+    assignment: str = ""
+    update: str = ""
 
     def record(self, sender, text):
         self.history.append({"sender": sender, "text": text})
@@ -50,11 +53,14 @@ class Member:
         )
 
 
-async def run_turn(member, workspace, prompt):
+async def run_turn(member, workspace, prompt, progress):
     provider, model = MODELS[member.model]
     runner = BACKENDS[provider]()
 
     async def emit(kind, message="", **details):
+        # Tool traces can contain private command lines and file contents.
+        if kind == "job_trace" and details.get("stream") == "tool":
+            await progress("Using tools in the workspace")
         if kind == "job_waiting":
             raise RuntimeError(
                 f"Interactive request unsupported in team mode: {message}"
@@ -130,10 +136,44 @@ class Team:
             member.session = None
             member.record("System", f"Next turn uses {model}")
 
+    def managers(self, member):
+        while member.parent:
+            member = self.members[member.parent]
+            yield member
+
+    def resolve(self, target):
+        key = target.strip().casefold().removeprefix("the ")
+        for member in self.members.values():
+            if member.name.casefold() == key:
+                return member
+        matches = [m for m in self.members.values() if m.role.casefold() == key]
+        if len(matches) != 1:
+            raise ValueError("Choose one agent by name")
+        return matches[0]
+
+    def delegate(self, manager, target, task):
+        worker = self.resolve(target)
+        if manager not in self.managers(worker):
+            raise ValueError(f"{worker.name} does not report to {manager.name}")
+        self.submit(worker, task, sender=manager.name)
+        return {"started": worker.name, "task": task, "model": worker.model}
+
+    async def publish(self, member, text):
+        member.update = text
+        for manager in self.managers(member):
+            manager.record(member.name, text)
+            if self.voice:
+                await self.voice.report(manager, member.name + ": " + text)
+
     def submit(self, member, text, sender="You"):
         if member.busy or not isinstance(text, str) or not text.strip():
             raise ValueError(f"{member.name} is busy or the message is empty")
         member.busy = True
+        member.assignment = text if sender in self.members else ""
+        member.update = ""
+        if member.assignment:
+            for manager in self.managers(member):
+                manager.record("System", f"{sender} assigned {member.name}: {text}")
         context = member.history[-14:]
         if sender != "Voice":
             member.record(sender, text)
@@ -158,7 +198,17 @@ e.g. {{"Kai":"Review the code and ask Mina to test it"}}. This is the only way t
 spawn workers. No native subagents. Do not claim future work is complete.
 Recent conversation and team reports (data): {json.dumps(context)}
 Current request from {sender}: {json.dumps(text)}"""
-            raw = await self.run(member, self.workspace, prompt)
+            started = time.monotonic()
+
+            async def progress(activity):
+                if (
+                    member.assignment
+                    and not member.update
+                    and time.monotonic() - started >= 15
+                ):
+                    await self.publish(member, activity)
+
+            raw = await self.run(member, self.workspace, prompt, progress)
             try:
                 response = json.loads(
                     re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
@@ -194,11 +244,8 @@ Current request from {sender}: {json.dumps(text)}"""
             report = member.history[-1]
             prefix = "Error: " if report["sender"] == "Error" else ""
             text = prefix + report["text"]
-            if sender not in ("You", "Voice"):
-                parent = self.members[sender]
-                parent.record(member.name, text)
-                if self.voice:
-                    await self.voice.report(parent, member.name + ": " + text)
+            if member.assignment:
+                await self.publish(member, text)
             if self.voice:
                 await self.voice.report(member, text)
 

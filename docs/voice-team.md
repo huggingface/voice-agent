@@ -23,8 +23,9 @@ with Ctrl+C.
 2. “Who does Mina report to?” No need to press the button again.
 3. “Build a habit tracker. Delegate the page to Jo and the streak logic to Sam.”
    You can keep talking while they work.
-4. “Talk to Kai.” After the handoff, ask “Review the changes and delegate a
-   smoke test to Mina.”
+4. “Ask the reviewer to review the changes and delegate a smoke test to Mina.”
+   You stay with Ari. Check the assignment in Kai’s transcript, or ask Ari
+   “What is Kai working on?” Ari receives both Kai’s and Mina’s reports.
 5. Click Mina’s card or say “Talk to Mina.” Ask “Which edge cases did you check?”
 6. “Set Mina to Opus 5.5.” The model menu also works. Changing the coding model
    starts a new provider session with up to 14 recent messages of context.
@@ -47,8 +48,11 @@ with Ctrl+C.
   to the hosted service. Custom endpoints must allow anonymous access or
   supply their own authorized WebSocket URL.
 - Ari can add or reorganize up to 12 agents including Ari. Each member can
-  run one coding task at a time and delegate to direct children. Reports
-  return to their parent. Check cards and transcripts to confirm the plan.
+  run one coding task at a time. By voice, a lead can assign work down their
+  branch by name or unique role. Coding jobs can delegate to direct children.
+  Managers get an activity update if tools run after 15 seconds, then a result
+  or failure. The active manager speaks the update. Others keep it in their
+  transcripts. Direct conversations stay with the selected member.
 - Agents can edit files and run commands under the existing adapters’ automatic
   review modes. Use trusted tasks. Interactive approval prompts are unsupported.
   Each launch creates a fresh shared folder under

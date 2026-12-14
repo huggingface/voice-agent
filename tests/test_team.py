@@ -37,7 +37,7 @@ def test_atomic_reporting_changes(tmp_path):
 def test_delegation_and_private_followups(tmp_path):
     calls = []
 
-    async def run(m, workspace, prompt):
+    async def run(m, workspace, prompt, progress):
         assert workspace == tmp_path
         calls.append((m.name, m.session, prompt))
         m.session = m.name + "-session"

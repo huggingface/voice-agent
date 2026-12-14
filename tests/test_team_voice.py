@@ -3,7 +3,9 @@
 import asyncio
 import base64
 import re
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -125,7 +127,7 @@ def test_voice_socket_lifecycle(tmp_path, monkeypatch):
                         ]
                     },
                 )
-                await old.tools.call("switch_agent", {"name": "Mina"})
+                old.on_event("heard", "Let me talk to Mina.")
                 _, session, _ = await connections.get()
                 assert "Cheerful detective" in session["instructions"]
                 assert "hello" not in session["instructions"]
@@ -163,5 +165,99 @@ def test_background_work_keeps_voice_available(tmp_path):
         await asyncio.gather(*team.tasks)
         assert team.members["Ari"].history[-1]["text"] == "Done"
         assert team.members["Ari"].history[-2]["text"] == "How is it going?"
+
+    asyncio.run(scenario())
+
+
+def test_voice_delegation_stays_with_ari_and_pushes_reports(tmp_path, monkeypatch):
+    async def scenario():
+        requests = []
+        finish = asyncio.Event()
+
+        clock = Mock()
+        clock.monotonic.side_effect = [0, 5, 16, 20]
+        monkeypatch.setattr("voice_agent.team.time", clock)
+
+        async def run(worker, workspace, prompt, progress):
+            requests.append((worker.name, prompt))
+            await progress("Early update")
+            await progress("Checking reconnect behavior")
+            await progress("Duplicate activity")
+            await finish.wait()
+            return '{"reply":"Missing reconnect test"}'
+
+        team = Team(tmp_path, run)
+        team.configure(
+            [
+                dict(name="Rev", role="Reviewer", parent="Ari"),
+                dict(name="Min", role="Tester", parent="Rev"),
+            ]
+        )
+        link = team.voice = team_voice.VoiceLink(team, "ws://local", MODELS, [])
+        link.audio = Mock()
+        link.select("Ari")
+        session = link.connect(None)
+        session.ws = Mock(closed=False)
+        session.notify = AsyncMock()
+        session.on_event(
+            "heard", "Can you ask the reviewer to review PR number nine nine six?"
+        )
+        assert "switch_agent" not in session.tools.names()
+        task = "Review PR 996 on huggingface/speech-to-speech"
+        args = {"name": "the reviewer", "task": task}
+        result = await session.tools.call("delegate_task", args)
+        assert result["started"] == "Rev"
+        assert "error" in await session.tools.call("delegate_task", args)
+        await asyncio.sleep(0)
+        assert len(requests) == 1 and requests[0][0] == "Rev" and task in requests[0][1]
+        rev = team.members["Rev"]
+        assert rev.history == [dict(sender="Ari", text=task)]
+        assert link.selected == "Ari" and link.session is session
+        session.notify.assert_awaited_once_with(
+            "Work report: Rev: Checking reconnect behavior"
+        )
+        finish.set()
+        await asyncio.gather(*team.tasks)
+        session.notify.assert_awaited_with("Work report: Rev: Missing reconnect test")
+        assert link.selected == "Ari" and link.session is session
+        status = await session.tools.call("team_status", {})
+        assert status["team"][1]["task"] == task
+        assert status["team"][1]["update"] == "Missing reconnect test"
+        assert not status["team"][1]["busy"]
+        session.on_event("heard", "Talk to Rev about the review.")
+        assert link.selected == "Ari"
+        session.on_event("heard", "Talk to Rev.")
+        assert link.selected == "Rev"
+        assert task in link.connect(None).instructions
+
+    asyncio.run(scenario())
+
+
+def test_nested_reports_reach_ari_without_private_chat(tmp_path):
+    async def scenario():
+        team = Team(tmp_path, AsyncMock(side_effect=RuntimeError("Review failed")))
+        team.configure(
+            [
+                dict(name="Rev", role="Reviewer", parent="Ari"),
+                dict(name="Mina", role="Tester", parent="Rev"),
+                dict(name="Joe", role="Tester", parent="Ari"),
+            ]
+        )
+        ari, rev, mina, joe = team.members.values()
+        with pytest.raises(ValueError):
+            team.delegate(ari, "tester", "Ambiguous")
+        with pytest.raises(ValueError):
+            team.delegate(rev, "Joe", "Wrong branch")
+        team.submit(mina, "Private question")
+        await asyncio.gather(*team.tasks)
+        assert not rev.history and not ari.history
+        team.delegate(rev, "Mina", "Check edge cases")
+        await asyncio.gather(*team.tasks)
+        for manager in (ari, rev):
+            assert manager.history[-1] == dict(
+                sender="Mina", text="Error: Review failed"
+            )
+            assert "Private question" not in str(manager.history)
+        assert not joe.history
 
     asyncio.run(scenario())
