@@ -171,13 +171,27 @@ class Team:
             yield member
 
     def resolve(self, target):
-        key = target.strip().casefold().removeprefix("the ")
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError("Specify one agent by name")
+        key = " ".join(target.casefold().split()).removeprefix("the ")
         for member in self.members.values():
             if member.name.casefold() == key:
                 return member
-        matches = [m for m in self.members.values() if m.role.casefold() == key]
-        if len(matches) != 1:
-            raise ValueError("Choose one agent by name")
+        # Speech often splits names such as ClubBot into two words.
+        compact = re.sub(r"[ -]", "", key)
+        matches = [
+            m
+            for m in self.members.values()
+            if m.role.strip().casefold() == key
+            or m.name.casefold().replace("-", "") == compact
+        ]
+        if not matches:
+            raise ValueError(f"No agent named or assigned the role {key[:60]!r}")
+        if len(matches) > 1:
+            names = ", ".join(m.name for m in matches)
+            raise ValueError(
+                f"Multiple agents match {key[:60]!r}. Choose one by name from {names}"
+            )
         return matches[0]
 
     def delegate(self, manager, target, task):

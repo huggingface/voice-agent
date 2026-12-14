@@ -622,3 +622,63 @@ def test_disconnect_tool_blocks_late_events_and_mic(tmp_path):
         assert not team.members["Jo"].history
 
     asyncio.run(scenario())
+
+
+def test_delegation_clarifies_target_without_traceback(tmp_path, caplog):
+    async def scenario():
+        run = AsyncMock(return_value='{"reply":"Reviewed"}')
+        team = Team(tmp_path, run)
+        team.configure(
+            [
+                dict(name="ClubBot", role="Reviewer", parent="Ari"),
+                dict(name="Kai", role="Reviewer", parent="Ari"),
+                dict(name="Sam", role="Tester", parent="Kai"),
+            ]
+        )
+        link = team_voice.VoiceLink(team, "ws://local", MODELS, [])
+        link.audio = Mock()
+        link.select("Ari")
+        session = link.connect(None)
+        for target, reason in [
+            ("the reviewer", "Multiple agents match"),
+            ("Unknown", "No agent"),
+            ("", "Specify one agent"),
+            (None, "Specify one agent"),
+        ]:
+            result = await session.tools.call(
+                "delegate_task", dict(name=target, task="Check")
+            )
+            assert reason in result["error"]
+            assert "ClubBot, Kai, Sam" in result["error"]
+            assert team.members["Ari"].history[-1] == dict(
+                sender="System", text=result["error"]
+            )
+            assert not team.tasks
+        result = await session.tools.call(
+            "delegate_task", dict(name="Club Bot", task="Check")
+        )
+        assert result["started"] == "ClubBot"
+        await asyncio.gather(*team.tasks)
+        run.assert_awaited_once()
+        link.select("Kai")
+        session = link.connect(None)
+        result = await session.tools.call(
+            "delegate_task", dict(name="ClubBot", task="Check")
+        )
+        assert "does not report to Kai" in result["error"]
+        assert "Reporting agents: Sam." in result["error"]
+        assert not team.tasks
+        assert not any(record.exc_info for record in caplog.records)
+
+    asyncio.run(scenario())
+
+
+def test_spaced_name_cannot_guess_between_similar_agents(tmp_path):
+    team = Team(tmp_path)
+    team.configure(
+        [dict(name=name, role="Dev", parent="Ari") for name in ("SolBot", "Sol-Bot")]
+    )
+    with pytest.raises(ValueError, match="Multiple agents match"):
+        team.resolve("Sol Bot")
+    assert team.resolve("Sol-Bot").name == "Sol-Bot"
+    assert team.resolve("solbot").name == "SolBot"
