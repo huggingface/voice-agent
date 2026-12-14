@@ -32,6 +32,18 @@ with Ctrl+C.
    starts a new provider session with up to 14 recent messages of context.
 7. “Talk to Ari.” Then “Move Mina directly under you.”
 
+## Show a generated page
+
+With voice active, ask Ari or any teammate “Show me index.html” or “Open
+demo/board.html”. The desktop process asks your default browser to open the
+local HTML file and puts its full path in the transcript. Ask “Where is my
+workspace?” or “What’s the full path to index.html?” for the path alone.
+
+Only open pages you trust. Scripts run in your browser. The file must be
+inside this session’s shared workspace. Pages that require an HTTP server,
+such as those using JavaScript modules or fetch, may not work from a local
+file. The agent cannot see the resulting tab.
+
 ## Inspect work and recover voice
 
 Click a card to open that member’s read-only terminal. The yellow card stays

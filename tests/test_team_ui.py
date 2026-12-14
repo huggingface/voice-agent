@@ -78,3 +78,33 @@ def test_inspection_does_not_change_voice_or_draft():
         ) == ["Ari", "Rev"]
         assert page.inner_text("h2") == "Rev"
         browser.close()
+
+
+def test_local_page_with_relative_assets(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+
+    from voice_agent import team_voice
+    from voice_agent.team import MODELS, Team
+
+    folder = tmp_path / "round #1"
+    folder.mkdir()
+    (folder / "index.html").write_text('<main></main><script src="board.js"></script>')
+    (folder / "board.js").write_text(
+        'document.querySelector("main").textContent = "Game 1 of 6"'
+    )
+    link = team_voice.VoiceLink(Team(tmp_path), "ws://local", MODELS, [])
+    link.audio = Mock()
+    link.select("Ari")
+    session = link.connect(None)
+    launch = Mock(return_value=True)
+    monkeypatch.setattr(team_voice.webbrowser, "open_new_tab", launch)
+    asyncio.run(session.tools.call("show_page", {"path": "round #1/index.html"}))
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True, executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+        )
+        page = browser.new_page()
+        page.goto(launch.call_args.args[0])
+        assert page.locator("main").inner_text() == "Game 1 of 6"
+        browser.close()

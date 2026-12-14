@@ -454,3 +454,75 @@ def test_retry_after_http_date_and_invalid_values(monkeypatch):
     monkeypatch.setattr(team_voice.time, "time", lambda: 0)
     assert team_voice.cooldown_seconds("Thu, 01 Jan 1970 00:02:00 GMT") == 120
     assert team_voice.cooldown_seconds("invalid") == 60
+
+
+def test_show_page_for_lead_and_developer(tmp_path, monkeypatch):
+    team = Team(tmp_path)
+    team.configure([dict(name="Dev", role="Developer", parent="Ari")])
+    link = team_voice.VoiceLink(team, "ws://local", MODELS, [])
+    link.audio = Mock()
+    launch = Mock(return_value=True)
+    monkeypatch.setattr(team_voice.webbrowser, "open_new_tab", launch)
+    page = tmp_path / "index.html"
+    page.write_text("<title>Matches</title>")
+    other = tmp_path / "round #2.htm"
+    other.touch()
+
+    async def scenario():
+        link.select("Ari")
+        ari = link.connect(None)
+        ari.on_event("heard", "Can you show me the index.html?")
+        assert await ari.tools.call("show_page", {}) == {"sent_to_browser": page.name}
+        launch.assert_called_once_with(page.as_uri())
+        assert team.members["Ari"].history[-1]["text"] == str(page)
+        link.select("Dev")
+        dev = link.connect(None)
+        assert "error" in await ari.tools.call("show_page", {})
+        for path in (".", "index.html"):
+            result = await dev.tools.call(
+                "show_page", dict(path=path, locate_only=True)
+            )
+            assert result["location_in_transcript"] == str(tmp_path / path)
+        launch.assert_called_once()
+        assert "sent_to_browser" in await dev.tools.call(
+            "show_page", dict(path=other.name)
+        )
+        launch.assert_called_with(other.as_uri())
+        assert team.members["Dev"].history[-1]["text"] == str(other)
+        assert not team.tasks and link.selected == "Dev"
+
+    asyncio.run(scenario())
+
+
+def test_show_page_rejects_invalid_targets_and_reports_failure(tmp_path, monkeypatch):
+    root = tmp_path / "team"
+    root.mkdir()
+    outside = tmp_path / "outside.html"
+    outside.touch()
+    (root / "link.html").symlink_to(outside)
+    (root / "script.sh").touch()
+    (root / "index.html").touch()
+    link = team_voice.VoiceLink(Team(root), "ws://local", MODELS, [])
+    link.audio = Mock()
+    link.select("Ari")
+    session = link.connect(None)
+    launch = Mock(return_value=False)
+    monkeypatch.setattr(team_voice.webbrowser, "open_new_tab", launch)
+
+    async def scenario():
+        for path in (
+            "../outside.html",
+            str(outside),
+            "link.html",
+            "script.sh",
+            "missing.html",
+            "https://example.org",
+            ".",
+        ):
+            assert "error" in await session.tools.call("show_page", dict(path=path))
+        launch.assert_not_called()
+        result = await session.tools.call("show_page", {})
+        assert "launch failed" in result["error"]
+        assert link.team.members["Ari"].history[-1]["text"] == str(root / "index.html")
+
+    asyncio.run(scenario())

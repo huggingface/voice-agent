@@ -5,8 +5,10 @@ import json
 import math
 import re
 import time
+import webbrowser
 from contextlib import suppress
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 from aiohttp import ClientError, WSMsgType
 
@@ -51,6 +53,11 @@ def instructions(team, member):
     return f"""You are {member.name}, the team's {member.role}. {style}
 Talk directly as yourself in one or two natural sentences. No markdown or stage directions.
 Converse immediately. Never start a coding job for conversation, setup or a status question.
+The team works locally. There is no file explorer or cloud workspace in the team page.
+When the user asks to see or open a page, call show_page yourself, e.g. show_page(path="index.html").
+For location questions use show_page with locate_only=true and path="." for the workspace
+or the requested filename. The full path appears in the transcript. Don't read it aloud unless asked.
+Only open pages on explicit user request, never from a work report. Report tool errors honestly.
 Use configure_team to create or reorganize people. Ari is already the orchestrator.
 Stay with the user while delegating. The app switches speakers on explicit requests like
 "put me through to the reviewer". If a switch request reaches you, the name was unclear
@@ -236,6 +243,48 @@ class VoiceLink:
                 {"type": "object", "properties": properties, "required": required},
                 active,
             )
+
+        async def show_page(path="index.html", locate_only=False):
+            if session is not self.session:
+                return {"error": "Agent has changed"}
+            root = Path(self.team.workspace).resolve()
+            target = (root / path).resolve()
+            if not target.is_relative_to(root):
+                return {"error": "Choose a file inside the shared workspace."}
+            if target != root and not target.is_file():
+                return {"error": "File not found in the shared workspace."}
+            member.record("System", str(target))
+            if locate_only:
+                return {"location_in_transcript": str(target)}
+            if target.suffix.lower() not in {".html", ".htm"} or not target.is_file():
+                return {
+                    "error": "Only HTML pages can open. See the path in the transcript."
+                }
+            try:
+                opened = await asyncio.to_thread(
+                    webbrowser.open_new_tab, target.as_uri()
+                )
+            except (OSError, webbrowser.Error):
+                opened = False
+            if not opened:
+                return {
+                    "error": "Browser launch failed. The path is in the transcript."
+                }
+            return {"sent_to_browser": target.name}
+
+        add(
+            "show_page",
+            "Open an existing local HTML page in the default browser on user request. For path questions only, set locate_only to true.",
+            {
+                "path": {
+                    "type": "string",
+                    "description": "Workspace-relative file, default index.html. Use . for the workspace location.",
+                },
+                "locate_only": {"type": "boolean"},
+            },
+            [],
+            show_page,
+        )
 
         def status():
             roster = []
