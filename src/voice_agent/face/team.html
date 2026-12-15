@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="team" content="TEAM_TOKEN">
+<title>Voice Team</title>
+<link rel="stylesheet" href="team.css">
+<header><span class="logo">Voice Team</span><span class="sep">/</span> Team map
+  <small class="count"></small><small class="end" id="connection">Connecting…</small>
+</header>
+<main>
+  <section><div id="map"><div id="tree"></div></div>
+    <div id="terminal" hidden>
+      <div class="bar row">
+        <b id="terminalName"></b><small id="activity"></small><small class="readonly">Read only</small>
+        <button id="handoff" class="end"></button>
+        <button id="dismiss" aria-label="Close terminal">×</button>
+      </div>
+      <div id="output" tabindex="0" aria-label="Terminal output"></div>
+    </div>
+    <footer>Click a card to inspect its terminal.</footer>
+  </section>
+  <aside>
+    <div class="head row"><div id="portrait"></div><div><h2></h2><small id="role"></small></div>
+      <select class="end" id="model" aria-label="Coding model" title="Coding model for background work"></select></div>
+    <div id="chat" role="log"></div>
+    <div class="row controls"><select id="voice" aria-label="Speaking voice"></select>
+      <button id="mute" class="end">Mute speaker</button></div>
+    <div class="row"><small id="notice" role="status"></small>
+      <button class="end" id="retry" hidden>Reconnect voice</button></div>
+    <button class="talk" disabled>Talk</button>
+    <form class="input"><input aria-label="Message" required autocomplete="off">
+      <button aria-label="Send">↑</button></form>
+  </aside>
+</main>
+<script src="characters.js"></script>
+<script src="team.js"></script>
+</html>
